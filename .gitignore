@@ -1,0 +1,42 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Node & Frontend build artifacts
+node_modules
+dist
+dist-ssr
+*.local
+
+# Rust / Tauri build artifacts
+/src-tauri/target/
+/src-tauri/gen/schemas/
+**/*.rs.bk
+*.pdb
+
+# Minecraft runtime & local launcher data
+.minecraft/
+instances/
+*.jar
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Editor & OS files
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

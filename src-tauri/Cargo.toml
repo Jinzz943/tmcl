@@ -1,0 +1,54 @@
+[package]
+name = "tmcl"
+version = "0.1.0"
+description = "TMCL - Modern Minecraft Launcher built with Tauri 2 and React"
+authors = ["Zhang Jintao"]
+edition = "2024"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "tmcl_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# Tauri Core & Plugins
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+
+# Serialization & Async Runtime
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", features = ["json"] }
+anyhow = "1"
+thiserror = "2"
+dirs = "6"
+
+# Authoritative Open-Source Minecraft Launcher Ecosystem Crates (GitHub / crates.io)
+# 1. LightyLauncherLib (https://github.com/Lighty-Launcher/LightyLauncherLib)
+#    Modular Rust MC launcher core: Vanilla / Fabric / Quilt / Forge / NeoForge, Java runtime & Auth
+lighty-launcher = { version = "26.9.3", features = ["vanilla", "fabric", "quilt", "forge", "neoforge"] }
+# 2. Daedalus (https://github.com/modrinth/daedalus)
+#    Official Modrinth metadata models & version manifest parser powering Modrinth App (Theseus)
+daedalus = "0.2.3"
+# 3. Ferinth (https://github.com/gorilla-devs/ferinth)
+#    Authoritative Rust wrapper for the Modrinth API v2 (mods, modpacks, shaders, resource packs)
+ferinth = "2.13.1"
+# 4. Furse (https://github.com/gorilla-devs/furse)
+#    Authoritative Rust wrapper for the CurseForge REST API
+furse = "1.6.1"
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
