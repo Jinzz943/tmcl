@@ -65,7 +65,7 @@ pub async fn fetch_mojang_versions(
 }
 
 pub async fn fetch_modrinth_project(
-    modrinth: &ferinth::Ferinth,
+    modrinth: &ferinth::Ferinth<()>,
     id_or_slug: &str,
 ) -> Result<ModrinthProjectSummary, String> {
     let project = modrinth

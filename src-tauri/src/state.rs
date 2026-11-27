@@ -8,7 +8,7 @@ pub struct LauncherState {
     pub data_dir: PathBuf,
     pub minecraft_dir: PathBuf,
     pub http_client: reqwest::Client,
-    pub modrinth: ferinth::Ferinth,
+    pub modrinth: ferinth::Ferinth<()>,
     pub instances: Mutex<Vec<InstanceProfile>>,
 }
 
