@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
 
+use crate::java_runtime::JavaRuntimeManager;
 use crate::models::{CrateDependencyInfo, InstanceProfile, LauncherInfo};
 
 pub struct LauncherState {
@@ -10,6 +11,7 @@ pub struct LauncherState {
     pub http_client: reqwest::Client,
     pub modrinth: ferinth::Ferinth<()>,
     pub instances: Mutex<Vec<InstanceProfile>>,
+    pub java_manager: JavaRuntimeManager,
 }
 
 impl LauncherState {
@@ -29,12 +31,15 @@ impl LauncherState {
             .build()
             .unwrap_or_default();
 
+        let java_manager = JavaRuntimeManager::new(data_dir.clone(), http_client.clone());
+
         Self {
             data_dir,
             minecraft_dir,
             http_client,
             modrinth: ferinth::Ferinth::default(),
             instances: Mutex::new(instances),
+            java_manager,
         }
     }
 

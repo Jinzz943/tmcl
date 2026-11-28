@@ -1,3 +1,5 @@
+pub mod java_runtime;
+
 mod commands;
 mod launcher;
 mod models;
@@ -21,6 +23,22 @@ pub fn run() {
             commands::detect_java_runtimes,
             commands::get_modrinth_project,
             commands::launch_instance,
+            commands::java_list_runtimes,
+            commands::java_verify_runtime,
+            commands::java_get_config,
+            commands::java_update_config,
+            commands::java_list_providers,
+            commands::java_query_provider_builds,
+            commands::java_install_runtime,
+            commands::java_cancel_install,
+            commands::java_uninstall_runtime,
+            commands::java_add_manual_runtime,
+            commands::java_remove_manual_runtime,
+            commands::java_set_global_default,
+            commands::java_set_instance_override,
+            commands::java_match_minecraft_version,
+            commands::java_resolve_for_instance,
+            commands::java_example_mirror_rules,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TMCL Tauri application");
