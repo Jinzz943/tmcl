@@ -20,10 +20,10 @@ dist-ssr
 *.pdb
 
 # Minecraft runtime & local launcher data
-.minecraft/
-instances/
-runtimes/
-java_runtime_config.json
+/.minecraft/
+/instances/
+/runtimes/
+/java_runtime_config.json
 *.jar
 
 # Environment & Secrets
