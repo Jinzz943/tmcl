@@ -1,7 +1,9 @@
 pub mod java_runtime;
 
 mod commands;
+mod curseforge;
 mod launcher;
+mod marketplace;
 mod models;
 mod state;
 
@@ -22,6 +24,11 @@ pub fn run() {
             commands::fetch_minecraft_versions,
             commands::detect_java_runtimes,
             commands::get_modrinth_project,
+            commands::search_mod_marketplace,
+            commands::import_marketplace_project,
+            commands::curseforge_get_status,
+            commands::curseforge_set_api_key,
+            commands::curseforge_clear_api_key,
             commands::launch_instance,
             commands::java_list_runtimes,
             commands::java_verify_runtime,

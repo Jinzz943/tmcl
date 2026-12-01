@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
 
+use crate::curseforge;
 use crate::java_runtime::JavaRuntimeManager;
 use crate::models::{CrateDependencyInfo, InstanceProfile, LauncherInfo};
 
@@ -12,6 +13,7 @@ pub struct LauncherState {
     pub modrinth: ferinth::Ferinth<()>,
     pub instances: Mutex<Vec<InstanceProfile>>,
     pub java_manager: JavaRuntimeManager,
+    pub curseforge_api_key: Mutex<Option<String>>,
 }
 
 impl LauncherState {
@@ -32,6 +34,7 @@ impl LauncherState {
             .unwrap_or_default();
 
         let java_manager = JavaRuntimeManager::new(data_dir.clone(), http_client.clone());
+        let curseforge_api_key = curseforge::load_api_key(&data_dir);
 
         Self {
             data_dir,
@@ -40,6 +43,7 @@ impl LauncherState {
             modrinth: ferinth::Ferinth::default(),
             instances: Mutex::new(instances),
             java_manager,
+            curseforge_api_key: Mutex::new(curseforge_api_key),
         }
     }
 

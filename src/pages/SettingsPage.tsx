@@ -6,6 +6,7 @@ import {
   Moon,
   SlidersHorizontal,
 } from "lucide-react";
+import { CurseForgeKeyCard } from "@/components/mods/CurseForgeKeyCard";
 import { JavaRuntimePanel } from "@/components/settings/JavaRuntimePanel";
 import type { JavaRuntimeInfo, LauncherInfo } from "@/types/launcher";
 import { Badge } from "@/components/ui/badge";
@@ -165,6 +166,8 @@ export function SettingsPage({
             </div>
           </CardContent>
         </Card>
+
+        <CurseForgeKeyCard />
       </TabsContent>
 
       {/* Java Runtimes */}

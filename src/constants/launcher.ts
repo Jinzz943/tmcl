@@ -47,8 +47,9 @@ export const NAV_GROUPS: NavGroupConfig[] = [
     items: [
       {
         id: "mods",
-        label: "模组发现",
-        description: "通过 Modrinth 检索模组、优化核心与光影项目",
+        label: "模组市场",
+        description:
+          "按类型筛选 Modrinth 与 CurseForge 的模组、光影与材质包，并导入到实例",
         icon: Blocks,
       },
       {
@@ -128,42 +129,3 @@ export const MOD_LOADERS: {
 export function getLoaderMeta(loader: ModLoader) {
   return MOD_LOADERS.find((item) => item.id === loader) ?? MOD_LOADERS[0];
 }
-
-export const FEATURED_MODRINTH_MODS = [
-  {
-    slug: "sodium",
-    name: "Sodium",
-    category: "渲染优化",
-    summary: "现代 OpenGL 渲染引擎，大幅提升帧率并降低卡顿",
-  },
-  {
-    slug: "fabric-api",
-    name: "Fabric API",
-    category: "前置核心",
-    summary: "绝大多数 Fabric 模组所依赖的基础钩子与核心库",
-  },
-  {
-    slug: "iris",
-    name: "Iris Shaders",
-    category: "光影支持",
-    summary: "与 Sodium 完美协作的高性能现代光影加载器",
-  },
-  {
-    slug: "lithium",
-    name: "Lithium",
-    category: "逻辑优化",
-    summary: "不改变原版特性的服务端与物理计算通用优化模组",
-  },
-  {
-    slug: "modmenu",
-    name: "Mod Menu",
-    category: "实用界面",
-    summary: "在游戏内浏览已安装模组列表与配置界面的菜单",
-  },
-  {
-    slug: "ferrite-core",
-    name: "FerriteCore",
-    category: "内存优化",
-    summary: "显著降低 Minecraft 客户端与服务端内存占用",
-  },
-];
