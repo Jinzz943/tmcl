@@ -6,12 +6,12 @@
 
 后端 (`src-tauri/Cargo.toml`) 引入了 Rust 生态中主流且权威的 Minecraft 启动器及模组平台依赖库：
 
-| Crate | 版本 | GitHub 仓库 | 用途 |
-| :--- | :--- | :--- | :--- |
+| Crate             | 版本     | GitHub 仓库                                                                               | 用途                                                                                                                    |
+| :---------------- | :------- | :---------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------- |
 | `lighty-launcher` | `26.9.3` | [Lighty-Launcher/LightyLauncherLib](https://github.com/Lighty-Launcher/LightyLauncherLib) | 模块化 MC 启动核心：支持 Vanilla / Fabric / Quilt / Forge / NeoForge、Java 运行时自动拉取、离线与微软正版认证、并行下载 |
-| `daedalus` | `0.2.3` | [modrinth/daedalus](https://github.com/modrinth/daedalus) | Modrinth 官方维护的 Minecraft 与 Mod Loader 元数据标准模型库（Modrinth App / Theseus 底层依赖） |
-| `ferinth` | `2.13.1` | [gorilla-devs/ferinth](https://github.com/gorilla-devs/ferinth) | Rust 生态权威 Modrinth API v2 客户端，用于模组、整合包、资源包与光影检索下载 |
-| `furse` | `1.6.1` | [gorilla-devs/furse](https://github.com/gorilla-devs/furse) | Rust 生态权威 CurseForge REST API 客户端 |
+| `daedalus`        | `0.2.3`  | [modrinth/daedalus](https://github.com/modrinth/daedalus)                                 | Modrinth 官方维护的 Minecraft 与 Mod Loader 元数据标准模型库（Modrinth App / Theseus 底层依赖）                         |
+| `ferinth`         | `2.13.1` | [gorilla-devs/ferinth](https://github.com/gorilla-devs/ferinth)                           | Rust 生态权威 Modrinth API v2 客户端，用于模组、整合包、资源包与光影检索下载                                            |
+| `furse`           | `1.6.1`  | [gorilla-devs/furse](https://github.com/gorilla-devs/furse)                               | Rust 生态权威 CurseForge REST API 客户端                                                                                |
 
 ## 项目结构
 
@@ -62,12 +62,20 @@ pnpm build
 pnpm tauri build
 ```
 
-## Git 管理规范
+## Git 管理规范与工具链
 
-本项目默认使用 `main` 分支与 [Conventional Commits](https://www.conventionalcommits.org/) 提交规范：
+本项目已接入完整的 Git 工作流工具链，远程仓库：`https://github.com/Jinzz943/tmcl.git`。
 
-- `feat:` 新增功能（如新增微软正版 OAuth 登录、模组下载器）
+- **Husky + lint-staged**：`pre-commit` 自动对暂存的前端/配置文件执行 Prettier 格式化，并在修改 TypeScript 源码时执行 `pnpm typecheck`。
+- **Commitlint**：`commit-msg` 自动校验提交信息是否符合 [Conventional Commits](https://www.conventionalcommits.org/) 规范。
+- **Commitizen**：可运行 `pnpm commit` 进入交互式提交向导，自动生成规范的提交信息。
+- **Prettier**：可运行 `pnpm format` / `pnpm format:check` 统一代码风格。
+
+常用提交前缀：
+
+- `feat:` 新增功能（如 Java 运行时管理、微软正版 OAuth 登录）
 - `fix:` 修复 Bug
-- `chore:` 构建脚本、依赖升级或工程配置变更
-- `refactor:` 代码重构
 - `docs:` 文档更新
+- `refactor:` 代码重构
+- `test:` 测试用例新增或修改
+- `chore:` 构建脚本、Git 工具链或工程配置变更

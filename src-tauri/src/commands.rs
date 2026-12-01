@@ -11,6 +11,11 @@ use crate::auth::yggdrasil::{
     self, AuthlibInjectorStatus, YggdrasilLoginOutcome, YggdrasilServerInfo,
 };
 use crate::auth::{AccountKind, AccountListResponse, AccountView};
+use crate::java_runtime::{
+    example_mirror_rules, DownloadProgressEvent, InstanceJavaOverride, JavaBuildPackage,
+    JavaResolveRequest, JavaRuntimeConfig, JavaRuntimeEntry, JavaSelectionRef, MirrorRule,
+    ProviderDescriptor, ResolvedJavaResult, VersionMatchResult,
+};
 use crate::launcher;
 use crate::models::{
     CreateInstanceRequest, InstanceProfile, JavaRuntimeInfo, LauncherInfo,
@@ -19,6 +24,7 @@ use crate::models::{
 use crate::state::LauncherState;
 
 const MS_AUTH_PROGRESS_EVENT: &str = "auth://microsoft-progress";
+const JAVA_PROGRESS_EVENT: &str = "java-runtime-progress";
 
 #[tauri::command]
 pub fn get_launcher_info(state: State<'_, LauncherState>) -> LauncherInfo {
@@ -102,8 +108,188 @@ pub async fn fetch_minecraft_versions(
 }
 
 #[tauri::command]
-pub fn detect_java_runtimes() -> Vec<JavaRuntimeInfo> {
-    launcher::detect_java_runtimes()
+pub fn detect_java_runtimes(state: State<'_, LauncherState>) -> Vec<JavaRuntimeInfo> {
+    state
+        .java_manager
+        .list_runtimes()
+        .into_iter()
+        .map(|rt| JavaRuntimeInfo {
+            path: rt.path,
+            version: match rt.major_version {
+                Some(major) => format!("Java {major} ({}, {})", rt.full_version, rt.vendor),
+                None => rt.full_version,
+            },
+            source: rt.source_detail,
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub fn java_list_runtimes(state: State<'_, LauncherState>) -> Vec<JavaRuntimeEntry> {
+    state.java_manager.list_runtimes()
+}
+
+#[tauri::command]
+pub fn java_verify_runtime(
+    state: State<'_, LauncherState>,
+    id_or_path: String,
+) -> Result<JavaRuntimeEntry, String> {
+    state
+        .java_manager
+        .verify_runtime(&id_or_path)
+        .map_err(|e| e.message)
+}
+
+#[tauri::command]
+pub fn java_get_config(state: State<'_, LauncherState>) -> JavaRuntimeConfig {
+    state.java_manager.get_config()
+}
+
+#[tauri::command]
+pub fn java_update_config(
+    state: State<'_, LauncherState>,
+    config: JavaRuntimeConfig,
+) -> Result<JavaRuntimeConfig, String> {
+    state
+        .java_manager
+        .update_config(config)
+        .map_err(|e| e.message)
+}
+
+#[tauri::command]
+pub fn java_list_providers(state: State<'_, LauncherState>) -> Vec<ProviderDescriptor> {
+    state.java_manager.list_providers()
+}
+
+#[tauri::command]
+pub async fn java_query_provider_builds(
+    state: State<'_, LauncherState>,
+    provider_id: String,
+    major_version: u32,
+) -> Result<Vec<JavaBuildPackage>, String> {
+    state
+        .java_manager
+        .query_provider_builds(&provider_id, major_version)
+        .await
+        .map_err(|e| e.message)
+}
+
+#[tauri::command]
+pub async fn java_install_runtime(
+    app: AppHandle,
+    state: State<'_, LauncherState>,
+    major_version: u32,
+    preferred_provider_id: Option<String>,
+    task_id: Option<String>,
+) -> Result<JavaRuntimeEntry, String> {
+    let app_handle = app.clone();
+    let cb: Arc<dyn Fn(DownloadProgressEvent) + Send + Sync> = Arc::new(move |evt| {
+        let _ = app_handle.emit(JAVA_PROGRESS_EVENT, &evt);
+    });
+    state
+        .java_manager
+        .install_major_version(
+            major_version,
+            preferred_provider_id.as_deref(),
+            task_id,
+            Some(cb),
+        )
+        .await
+        .map_err(|e| e.message)
+}
+
+#[tauri::command]
+pub fn java_cancel_install(state: State<'_, LauncherState>, task_id: String) -> bool {
+    state.java_manager.cancel_install(&task_id)
+}
+
+#[tauri::command]
+pub fn java_uninstall_runtime(
+    state: State<'_, LauncherState>,
+    runtime_id: String,
+) -> Result<(), String> {
+    state
+        .java_manager
+        .uninstall_managed_runtime(&runtime_id)
+        .map_err(|e| e.message)
+}
+
+#[tauri::command]
+pub fn java_add_manual_runtime(
+    state: State<'_, LauncherState>,
+    path: String,
+) -> Result<JavaRuntimeEntry, String> {
+    state
+        .java_manager
+        .add_manual_runtime(&path)
+        .map_err(|e| e.message)
+}
+
+#[tauri::command]
+pub fn java_remove_manual_runtime(
+    state: State<'_, LauncherState>,
+    path: String,
+) -> Result<(), String> {
+    state
+        .java_manager
+        .remove_manual_runtime(&path)
+        .map_err(|e| e.message)
+}
+
+#[tauri::command]
+pub fn java_set_global_default(
+    state: State<'_, LauncherState>,
+    selection: Option<JavaSelectionRef>,
+) -> Result<JavaRuntimeConfig, String> {
+    state
+        .java_manager
+        .set_global_default(selection)
+        .map_err(|e| e.message)
+}
+
+#[tauri::command]
+pub fn java_set_instance_override(
+    state: State<'_, LauncherState>,
+    instance_id: String,
+    override_cfg: Option<InstanceJavaOverride>,
+) -> Result<JavaRuntimeConfig, String> {
+    state
+        .java_manager
+        .set_instance_override(instance_id, override_cfg)
+        .map_err(|e| e.message)
+}
+
+#[tauri::command]
+pub fn java_match_minecraft_version(
+    state: State<'_, LauncherState>,
+    minecraft_version: String,
+    loader: Option<String>,
+) -> VersionMatchResult {
+    state
+        .java_manager
+        .match_minecraft_version(&minecraft_version, loader.as_deref())
+}
+
+#[tauri::command]
+pub async fn java_resolve_for_instance(
+    app: AppHandle,
+    state: State<'_, LauncherState>,
+    request: JavaResolveRequest,
+) -> Result<ResolvedJavaResult, String> {
+    let app_handle = app.clone();
+    let cb: Arc<dyn Fn(DownloadProgressEvent) + Send + Sync> = Arc::new(move |evt| {
+        let _ = app_handle.emit(JAVA_PROGRESS_EVENT, &evt);
+    });
+    state
+        .java_manager
+        .resolve_java_for_minecraft(&request, Some(cb))
+        .await
+        .map_err(|e| e.message)
+}
+
+#[tauri::command]
+pub fn java_example_mirror_rules() -> Vec<MirrorRule> {
+    example_mirror_rules()
 }
 
 #[tauri::command]

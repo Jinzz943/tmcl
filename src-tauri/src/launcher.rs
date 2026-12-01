@@ -1,12 +1,9 @@
-use std::path::PathBuf;
-use std::process::Command;
-
 use lighty_launcher::prelude::*;
 use serde::Deserialize;
 
 use crate::auth::{AccountKind, LaunchCredentials};
 use crate::models::{
-    InstanceProfile, JavaRuntimeInfo, MinecraftVersionEntry, MinecraftVersionManifest, ModLoader,
+    InstanceProfile, MinecraftVersionEntry, MinecraftVersionManifest, ModLoader,
     ModrinthProjectSummary,
 };
 
@@ -66,7 +63,7 @@ pub async fn fetch_mojang_versions(
 }
 
 pub async fn fetch_modrinth_project(
-    modrinth: &ferinth::Ferinth,
+    modrinth: &ferinth::Ferinth<()>,
     id_or_slug: &str,
 ) -> Result<ModrinthProjectSummary, String> {
     let project = modrinth
@@ -142,55 +139,4 @@ pub async fn launch_instance_with_auth(
         "实例「{}」({}) 已通过 {} 身份启动：{} [{}]",
         profile.name, profile.minecraft_version, mode_label, credentials.username, credentials.uuid
     ))
-}
-
-pub fn detect_java_runtimes() -> Vec<JavaRuntimeInfo> {
-    let mut candidates: Vec<(PathBuf, &str)> = Vec::new();
-    let binary_name = if cfg!(windows) { "java.exe" } else { "java" };
-
-    if let Ok(java_home) = std::env::var("JAVA_HOME") {
-        let candidate = PathBuf::from(java_home).join("bin").join(binary_name);
-        if candidate.is_file() {
-            candidates.push((candidate, "JAVA_HOME"));
-        }
-    }
-
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join(binary_name);
-            if candidate.is_file() {
-                candidates.push((candidate, "PATH"));
-            }
-        }
-    }
-
-    let mut results = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-
-    for (path, source) in candidates {
-        let normalized = path.to_string_lossy().to_string();
-        if !seen.insert(normalized.clone()) {
-            continue;
-        }
-        let version = probe_java_version(&path).unwrap_or_else(|| "unknown".to_string());
-        results.push(JavaRuntimeInfo {
-            path: normalized,
-            version,
-            source: source.to_string(),
-        });
-    }
-
-    results
-}
-
-fn probe_java_version(java_bin: &PathBuf) -> Option<String> {
-    let output = Command::new(java_bin).arg("-version").output().ok()?;
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let combined = if stderr.trim().is_empty() {
-        stdout
-    } else {
-        stderr
-    };
-    combined.lines().next().map(|line| line.trim().to_string())
 }

@@ -3,6 +3,19 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { generateOfflineUuid } from "../utils/offlineUuid";
 import type {
+  DownloadProgressEvent,
+  InstanceJavaOverride,
+  JavaBuildPackage,
+  JavaResolveRequest,
+  JavaRuntimeConfig,
+  JavaRuntimeEntry,
+  JavaSelectionRef,
+  MirrorRule,
+  ProviderDescriptor,
+  ResolvedJavaResult,
+  VersionMatchResult,
+} from "../types/javaRuntime";
+import type {
   AccountListResponse,
   AccountView,
   AuthlibInjectorStatus,
@@ -265,7 +278,9 @@ export async function listAccounts(): Promise<AccountListResponse> {
   return invoke<AccountListResponse>("list_accounts");
 }
 
-export async function setActiveAccount(accountId: string): Promise<AccountView> {
+export async function setActiveAccount(
+  accountId: string,
+): Promise<AccountView> {
   if (!isTauriRuntime()) {
     const store = loadPreviewAccountStore();
     const target = store.accounts.find((a) => a.id === accountId);
@@ -326,7 +341,9 @@ export async function createOfflineAccount(
     };
     const store = loadPreviewAccountStore();
     store.accounts = [
-      ...store.accounts.filter((a) => !(a.kind === "offline" && a.uuid === uuid)),
+      ...store.accounts.filter(
+        (a) => !(a.kind === "offline" && a.uuid === uuid),
+      ),
       created,
     ];
     store.activeAccountId = created.id;
@@ -387,9 +404,12 @@ export async function onMicrosoftAuthProgress(
   if (!isTauriRuntime()) {
     return () => {};
   }
-  return listen<MicrosoftAuthProgressEvent>("auth://microsoft-progress", (e) => {
-    handler(e.payload);
-  });
+  return listen<MicrosoftAuthProgressEvent>(
+    "auth://microsoft-progress",
+    (e) => {
+      handler(e.payload);
+    },
+  );
 }
 
 export async function refreshAccount(accountId: string): Promise<AccountView> {
@@ -484,5 +504,336 @@ export async function launchInstance(
     instanceId,
     accountId: accountId ?? null,
     playerName: null,
+  });
+}
+
+// ============================================================================
+// Java / JRE 多版本运行时管理 IPC 封装
+// ============================================================================
+
+const PREVIEW_JAVA_CONFIG: JavaRuntimeConfig = {
+  providers: [
+    { id: "mojang", enabled: true, priority: 1, customEndpoint: null },
+    { id: "adoptium", enabled: true, priority: 2, customEndpoint: null },
+    { id: "zulu", enabled: false, priority: 3, customEndpoint: null },
+  ],
+  mirror: {
+    enabled: false,
+    mode: "fallbackOnly",
+    rules: [],
+  },
+  autoDownload: true,
+  globalDefault: null,
+  instanceOverrides: {},
+  managedInstallDir: "%APPDATA%\\tmcl\\runtimes",
+  manualPaths: [],
+  versionRules: [
+    {
+      id: "mc-26.1-plus",
+      description: "Minecraft 26.1 及以上版本（2026 新版本体系）",
+      loaders: [],
+      minVersion: "26.1",
+      maxVersionExclusive: null,
+      minSnapshot: "26w01a",
+      maxSnapshotExclusive: null,
+      recommendedMajor: 25,
+      compatibleMajors: [25],
+      referenceSource: "Mojang Piston Meta (java-runtime-epsilon)",
+    },
+    {
+      id: "mc-1.20.5-to-1.21.x",
+      description: "Minecraft 1.20.5 – 1.21.x（含快照 24w14a 起）",
+      loaders: [],
+      minVersion: "1.20.5",
+      maxVersionExclusive: "26.1",
+      minSnapshot: "24w14a",
+      maxSnapshotExclusive: "26w01a",
+      recommendedMajor: 21,
+      compatibleMajors: [21],
+      referenceSource:
+        "Mojang 1.20.5 官方公告与 Piston Meta (java-runtime-delta)",
+    },
+    {
+      id: "mc-1.18-to-1.20.4",
+      description: "Minecraft 1.18 – 1.20.4（含快照 21w44a – 24w13a）",
+      loaders: [],
+      minVersion: "1.18",
+      maxVersionExclusive: "1.20.5",
+      minSnapshot: "21w44a",
+      maxSnapshotExclusive: "24w14a",
+      recommendedMajor: 17,
+      compatibleMajors: [17],
+      referenceSource:
+        "Mojang 1.18 官方说明与 Piston Meta (java-runtime-gamma)",
+    },
+    {
+      id: "mc-1.17-to-1.17.1",
+      description: "Minecraft 1.17 – 1.17.1",
+      loaders: [],
+      minVersion: "1.17",
+      maxVersionExclusive: "1.18",
+      minSnapshot: "21w19a",
+      maxSnapshotExclusive: "21w44a",
+      recommendedMajor: 17,
+      compatibleMajors: [17, 16],
+      referenceSource: "Mojang 1.17 要求（最低 Java 16，推荐 Java 17 LTS）",
+    },
+    {
+      id: "mc-1.16.5-and-older",
+      description: "Minecraft 1.16.5 及更早版本（1.12.2 / 1.8.9 / 1.7.10）",
+      loaders: [],
+      minVersion: null,
+      maxVersionExclusive: "1.17",
+      minSnapshot: null,
+      maxSnapshotExclusive: "21w19a",
+      recommendedMajor: 8,
+      compatibleMajors: [8],
+      referenceSource: "Mojang Piston Meta (jre-legacy) 与 Forge 官方要求",
+    },
+  ],
+};
+
+let previewConfigState: JavaRuntimeConfig =
+  structuredClone(PREVIEW_JAVA_CONFIG);
+
+export async function javaListRuntimes(): Promise<JavaRuntimeEntry[]> {
+  if (!isTauriRuntime()) {
+    return [
+      {
+        id: "preview-java21",
+        path: "C:\\Program Files\\Microsoft\\jdk-21.0.3.9-hotspot\\bin\\java.exe",
+        homeDir: "C:\\Program Files\\Microsoft\\jdk-21.0.3.9-hotspot",
+        majorVersion: 21,
+        fullVersion: "21.0.3+9-LTS",
+        vendor: "Microsoft",
+        arch: "x64",
+        is64bit: true,
+        runtimeKind: "jdk",
+        origin: "localScan",
+        sourceDetail: "本机目录 (Microsoft OpenJDK · 预览)",
+        providerId: null,
+        verificationStatus: "verified",
+        verificationError: null,
+        isManaged: false,
+        isDefault: false,
+        installedAt: null,
+      },
+    ];
+  }
+  return invoke<JavaRuntimeEntry[]>("java_list_runtimes");
+}
+
+export async function javaVerifyRuntime(
+  idOrPath: string,
+): Promise<JavaRuntimeEntry> {
+  if (!isTauriRuntime()) {
+    throw new Error("浏览器预览模式无法执行本地 java -version 探测");
+  }
+  return invoke<JavaRuntimeEntry>("java_verify_runtime", { idOrPath });
+}
+
+export async function javaGetConfig(): Promise<JavaRuntimeConfig> {
+  if (!isTauriRuntime()) {
+    return structuredClone(previewConfigState);
+  }
+  return invoke<JavaRuntimeConfig>("java_get_config");
+}
+
+export async function javaUpdateConfig(
+  config: JavaRuntimeConfig,
+): Promise<JavaRuntimeConfig> {
+  if (!isTauriRuntime()) {
+    previewConfigState = structuredClone(config);
+    return structuredClone(previewConfigState);
+  }
+  return invoke<JavaRuntimeConfig>("java_update_config", { config });
+}
+
+export async function javaListProviders(): Promise<ProviderDescriptor[]> {
+  if (!isTauriRuntime()) {
+    return [
+      {
+        id: "mojang",
+        displayName: "Mojang 官方 Java Runtime",
+        description: "与 Minecraft 官方启动器同源的 Java Runtime 清单",
+        supportedPlatforms: [{ os: "windows", arch: "x64" }],
+        supportedMajors: [8, 16, 17, 21, 25],
+        documentationUrl:
+          "https://minecraft.wiki/w/Java_Edition_version_manifest",
+        defaultEnabled: true,
+        optional: false,
+      },
+      {
+        id: "adoptium",
+        displayName: "Eclipse Adoptium (Temurin)",
+        description: "Eclipse Foundation 官方 Temurin API v3（SHA-256）",
+        supportedPlatforms: [{ os: "windows", arch: "x64" }],
+        supportedMajors: [8, 11, 17, 21, 25],
+        documentationUrl: "https://api.adoptium.net/swagger-ui",
+        defaultEnabled: true,
+        optional: false,
+      },
+      {
+        id: "zulu",
+        displayName: "Azul Zulu OpenJDK",
+        description: "Azul Metadata API v1 社区版（可选开关，SHA-256）",
+        supportedPlatforms: [{ os: "windows", arch: "x64" }],
+        supportedMajors: [8, 11, 17, 21, 25],
+        documentationUrl: "https://api.azul.com/metadata/v1/docs/swagger",
+        defaultEnabled: false,
+        optional: true,
+      },
+    ];
+  }
+  return invoke<ProviderDescriptor[]>("java_list_providers");
+}
+
+export async function javaQueryProviderBuilds(
+  providerId: string,
+  majorVersion: number,
+): Promise<JavaBuildPackage[]> {
+  if (!isTauriRuntime()) {
+    throw new Error("请在 Tauri 桌面端查询实时构建元数据");
+  }
+  return invoke<JavaBuildPackage[]>("java_query_provider_builds", {
+    providerId,
+    majorVersion,
+  });
+}
+
+export async function javaInstallRuntime(
+  majorVersion: number,
+  preferredProviderId?: string | null,
+  taskId?: string | null,
+): Promise<JavaRuntimeEntry> {
+  if (!isTauriRuntime()) {
+    throw new Error("浏览器预览模式无法下载并安装本地 Java 运行时");
+  }
+  return invoke<JavaRuntimeEntry>("java_install_runtime", {
+    majorVersion,
+    preferredProviderId: preferredProviderId ?? null,
+    taskId: taskId ?? null,
+  });
+}
+
+export async function javaCancelInstall(taskId: string): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("java_cancel_install", { taskId });
+}
+
+export async function javaUninstallRuntime(runtimeId: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error("浏览器预览模式无法卸载本地 Java 运行时");
+  }
+  return invoke<void>("java_uninstall_runtime", { runtimeId });
+}
+
+export async function javaAddManualRuntime(
+  path: string,
+): Promise<JavaRuntimeEntry> {
+  if (!isTauriRuntime()) {
+    throw new Error("浏览器预览模式无法校验本地 java.exe");
+  }
+  return invoke<JavaRuntimeEntry>("java_add_manual_runtime", { path });
+}
+
+export async function javaRemoveManualRuntime(path: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>("java_remove_manual_runtime", { path });
+}
+
+export async function javaSetGlobalDefault(
+  selection: JavaSelectionRef | null,
+): Promise<JavaRuntimeConfig> {
+  if (!isTauriRuntime()) {
+    previewConfigState.globalDefault = selection;
+    return structuredClone(previewConfigState);
+  }
+  return invoke<JavaRuntimeConfig>("java_set_global_default", { selection });
+}
+
+export async function javaSetInstanceOverride(
+  instanceId: string,
+  overrideCfg: InstanceJavaOverride | null,
+): Promise<JavaRuntimeConfig> {
+  if (!isTauriRuntime()) {
+    if (overrideCfg) {
+      previewConfigState.instanceOverrides[instanceId] = overrideCfg;
+    } else {
+      delete previewConfigState.instanceOverrides[instanceId];
+    }
+    return structuredClone(previewConfigState);
+  }
+  return invoke<JavaRuntimeConfig>("java_set_instance_override", {
+    instanceId,
+    overrideCfg,
+  });
+}
+
+export async function javaMatchMinecraftVersion(
+  minecraftVersion: string,
+  loader?: string | null,
+): Promise<VersionMatchResult> {
+  if (!isTauriRuntime()) {
+    const major =
+      minecraftVersion.startsWith("1.16") ||
+      minecraftVersion.startsWith("1.12") ||
+      minecraftVersion.startsWith("1.8")
+        ? 8
+        : minecraftVersion.startsWith("1.18") ||
+            minecraftVersion.startsWith("1.19") ||
+            minecraftVersion.startsWith("1.20.1") ||
+            minecraftVersion.startsWith("1.20.4")
+          ? 17
+          : 21;
+    return {
+      minecraftVersion,
+      loader: loader ?? null,
+      recommendedMajor: major,
+      compatibleMajors: [major],
+      ruleId: "preview-rule",
+      ruleDescription: "浏览器预览模拟匹配",
+      referenceSource: "Mojang 官方要求",
+    };
+  }
+  return invoke<VersionMatchResult>("java_match_minecraft_version", {
+    minecraftVersion,
+    loader: loader ?? null,
+  });
+}
+
+export async function javaResolveForInstance(
+  request: JavaResolveRequest,
+): Promise<ResolvedJavaResult> {
+  if (!isTauriRuntime()) {
+    throw new Error("请在 Tauri 桌面端执行完整运行时解析");
+  }
+  return invoke<ResolvedJavaResult>("java_resolve_for_instance", { request });
+}
+
+export async function javaExampleMirrorRules(): Promise<MirrorRule[]> {
+  if (!isTauriRuntime()) {
+    return [
+      {
+        name: "Adoptium GitHub Releases 加速示例",
+        enabled: false,
+        providerIds: ["adoptium"],
+        matchPrefix: "https://github.com/adoptium/",
+        replacePrefix: null,
+        mirrorRoot: "https://your-mirror.example.com/github/{path}",
+      },
+    ];
+  }
+  return invoke<MirrorRule[]>("java_example_mirror_rules");
+}
+
+export async function listenJavaInstallProgress(
+  handler: (event: DownloadProgressEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<DownloadProgressEvent>("java-runtime-progress", (ev) => {
+    handler(ev.payload);
   });
 }

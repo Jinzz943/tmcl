@@ -5,16 +5,18 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 use crate::auth::store::AccountStore;
+use crate::java_runtime::JavaRuntimeManager;
 use crate::models::{CrateDependencyInfo, InstanceProfile, LauncherInfo};
 
 pub struct LauncherState {
     pub data_dir: PathBuf,
     pub minecraft_dir: PathBuf,
     pub http_client: reqwest::Client,
-    pub modrinth: ferinth::Ferinth,
+    pub modrinth: ferinth::Ferinth<()>,
     pub instances: Mutex<Vec<InstanceProfile>>,
     pub accounts: Mutex<AccountStore>,
     pub ms_login_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    pub java_manager: JavaRuntimeManager,
 }
 
 impl LauncherState {
@@ -38,6 +40,8 @@ impl LauncherState {
             .build()
             .unwrap_or_default();
 
+        let java_manager = JavaRuntimeManager::new(data_dir.clone(), http_client.clone());
+
         Self {
             data_dir,
             minecraft_dir,
@@ -46,6 +50,7 @@ impl LauncherState {
             instances: Mutex::new(instances),
             accounts: Mutex::new(accounts),
             ms_login_cancel: Mutex::new(None),
+            java_manager,
         }
     }
 
