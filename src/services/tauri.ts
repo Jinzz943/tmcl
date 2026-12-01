@@ -1,5 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import type {
+  AccountSummary,
+  AccountsSnapshot,
+  AuthConfig,
+  AuthlibInjectorStatus,
+  MicrosoftDeviceCodeStart,
+  MicrosoftLoginProgressEvent,
+  YggdrasilLoginResult,
+  YggdrasilServerInfo,
+} from "../types/auth";
 import type {
   DownloadProgressEvent,
   InstanceJavaOverride,
@@ -54,6 +65,22 @@ const PREVIEW_CRATES = [
 ];
 
 const STORAGE_KEY = "tmcl_preview_instances";
+const PLAYTIME_STORAGE_KEY = "tmcl_preview_total_playtime_seconds";
+
+function loadPreviewPlaytimeSeconds(): number {
+  try {
+    const raw = localStorage.getItem(PLAYTIME_STORAGE_KEY);
+    if (raw) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        return Math.floor(parsed);
+      }
+    }
+  } catch {
+    // ignore storage errors in preview mode
+  }
+  return 0;
+}
 
 function loadPreviewInstances(): InstanceProfile[] {
   try {
@@ -75,6 +102,7 @@ function loadPreviewInstances(): InstanceProfile[] {
       javaPath: null,
       gameDir: "~/tmcl/minecraft/instances/fabric-1-21-4",
       createdAt: Math.floor(Date.now() / 1000),
+      playtimeSeconds: 0,
     },
   ];
 }
@@ -96,6 +124,7 @@ export async function getLauncherInfo(): Promise<LauncherInfo> {
       arch: "web",
       dataDir: "%APPDATA%/tmcl",
       minecraftDir: "%APPDATA%/tmcl/minecraft",
+      totalPlaytimeSeconds: loadPreviewPlaytimeSeconds(),
       coreCrates: PREVIEW_CRATES,
     };
   }
@@ -125,6 +154,7 @@ export async function createInstance(
       javaPath: null,
       gameDir: `%APPDATA%/tmcl/minecraft/instances/${now}`,
       createdAt: now,
+      playtimeSeconds: 0,
     };
     const next = [...list, created];
     savePreviewInstances(next);
@@ -190,16 +220,402 @@ export async function getModrinthProject(
   return invoke<ModrinthProjectSummary>("get_modrinth_project", { idOrSlug });
 }
 
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await openUrl(url);
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
 export async function launchInstance(
   instanceId: string,
-  playerName: string,
+  accountId?: string | null,
+  playerName?: string | null,
 ): Promise<string> {
   if (!isTauriRuntime()) {
     throw new Error(
       "浏览器预览模式无法启动本地 JVM，请安装 Rust 后使用 `pnpm tauri dev` 运行桌面端。",
     );
   }
-  return invoke<string>("launch_instance", { instanceId, playerName });
+  return invoke<string>("launch_instance", {
+    instanceId,
+    accountId: accountId ?? null,
+    playerName: playerName ?? null,
+  });
+}
+
+// ============================================================================
+// 账号与统一登录认证 IPC 封装（离线 / 微软正版 / 第三方皮肤站）
+// ============================================================================
+
+const PREVIEW_ACCOUNTS_KEY = "tmcl_preview_accounts_snapshot_v2";
+
+function generatePreviewUuid(seed: string): string {
+  let h1 = 0xdeadbeef ^ seed.length;
+  let h2 = 0x41c6ce57 ^ seed.length;
+  for (let i = 0; i < seed.length; i++) {
+    const ch = seed.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  const part = (n: number) => (n >>> 0).toString(16).padStart(8, "0");
+  const raw = `${part(h1)}${part(h2)}${part(h1 ^ 0x55aa55aa)}${part(h2 ^ 0xaa55aa55)}`;
+  return `${raw.slice(0, 8)}-${raw.slice(8, 12)}-3${raw.slice(13, 16)}-8${raw.slice(17, 20)}-${raw.slice(20, 32)}`;
+}
+
+function loadPreviewAccountsSnapshot(): AccountsSnapshot {
+  try {
+    const raw = localStorage.getItem(PREVIEW_ACCOUNTS_KEY);
+    if (raw) {
+      return JSON.parse(raw) as AccountsSnapshot;
+    }
+  } catch {
+    // ignore storage errors in preview mode
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const steveUuid = "5627dd98-e6be-3c21-b8a8-e92344183641";
+  const steveId = `offline:${steveUuid}`;
+  return {
+    activeAccountId: steveId,
+    accounts: [
+      {
+        id: steveId,
+        accountType: "offline",
+        username: "Steve",
+        uuid: steveUuid,
+        skinUrl: null,
+        skinModel: "classic",
+        capeUrl: null,
+        xuid: null,
+        expiresAt: null,
+        yggdrasilServerUrl: null,
+        yggdrasilServerName: null,
+        yggdrasilHomepage: null,
+        yggdrasilRegister: null,
+        yggdrasilLoginAccount: null,
+        customUuid: false,
+        createdAt: now,
+        lastUsedAt: now,
+        isActive: true,
+        needsReauth: false,
+      },
+    ],
+    authConfig: {
+      microsoftClientId: "",
+      authlibInjectorMirrorEnabled: false,
+    },
+    yggdrasilServers: [],
+  };
+}
+
+function savePreviewAccountsSnapshot(
+  snapshot: AccountsSnapshot,
+): AccountsSnapshot {
+  const activeId = snapshot.activeAccountId;
+  const normalized: AccountsSnapshot = {
+    ...snapshot,
+    accounts: snapshot.accounts.map((acc) => ({
+      ...acc,
+      isActive: acc.id === activeId,
+    })),
+  };
+  try {
+    localStorage.setItem(PREVIEW_ACCOUNTS_KEY, JSON.stringify(normalized));
+  } catch {
+    // ignore storage errors
+  }
+  return normalized;
+}
+
+export async function authGetSnapshot(): Promise<AccountsSnapshot> {
+  if (!isTauriRuntime()) {
+    return loadPreviewAccountsSnapshot();
+  }
+  return invoke<AccountsSnapshot>("auth_get_snapshot");
+}
+
+export async function authGetConfig(): Promise<AuthConfig> {
+  if (!isTauriRuntime()) {
+    return loadPreviewAccountsSnapshot().authConfig;
+  }
+  return invoke<AuthConfig>("auth_get_config");
+}
+
+export async function authUpdateConfig(
+  config: AuthConfig,
+): Promise<AuthConfig> {
+  if (!isTauriRuntime()) {
+    const snap = loadPreviewAccountsSnapshot();
+    snap.authConfig = {
+      microsoftClientId: config.microsoftClientId.trim(),
+      authlibInjectorMirrorEnabled: config.authlibInjectorMirrorEnabled,
+    };
+    savePreviewAccountsSnapshot(snap);
+    return snap.authConfig;
+  }
+  return invoke<AuthConfig>("auth_update_config", { config });
+}
+
+export async function authAddOfflineAccount(
+  username: string,
+  customUuid?: string | null,
+): Promise<AccountSummary> {
+  if (!isTauriRuntime()) {
+    const trimmed = username.trim();
+    if (!/^[A-Za-z0-9_]{3,16}$/.test(trimmed)) {
+      throw new Error("离线玩家名称需为 3~16 位英文字母、数字或下划线");
+    }
+    const snap = loadPreviewAccountsSnapshot();
+    const now = Math.floor(Date.now() / 1000);
+    const uuid =
+      customUuid && customUuid.trim()
+        ? customUuid.trim().toLowerCase()
+        : generatePreviewUuid(`OfflinePlayer:${trimmed}`);
+    const existing = snap.accounts.find(
+      (a) =>
+        a.accountType === "offline" &&
+        a.username.toLowerCase() === trimmed.toLowerCase(),
+    );
+    if (existing) {
+      existing.username = trimmed;
+      existing.uuid = uuid;
+      existing.customUuid = Boolean(customUuid && customUuid.trim());
+      existing.lastUsedAt = now;
+      snap.activeAccountId = existing.id;
+      const saved = savePreviewAccountsSnapshot(snap);
+      return saved.accounts.find((a) => a.id === existing.id)!;
+    }
+    const id = `offline:${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+    const created: AccountSummary = {
+      id,
+      accountType: "offline",
+      username: trimmed,
+      uuid,
+      skinUrl: null,
+      skinModel: "classic",
+      capeUrl: null,
+      xuid: null,
+      expiresAt: null,
+      yggdrasilServerUrl: null,
+      yggdrasilServerName: null,
+      yggdrasilHomepage: null,
+      yggdrasilRegister: null,
+      yggdrasilLoginAccount: null,
+      customUuid: Boolean(customUuid && customUuid.trim()),
+      createdAt: now,
+      lastUsedAt: now,
+      isActive: true,
+      needsReauth: false,
+    };
+    snap.accounts.push(created);
+    snap.activeAccountId = id;
+    savePreviewAccountsSnapshot(snap);
+    return created;
+  }
+  return invoke<AccountSummary>("auth_add_offline_account", {
+    username,
+    customUuid: customUuid?.trim() ? customUuid.trim() : null,
+  });
+}
+
+export async function authUpdateOfflineAccount(
+  accountId: string,
+  username: string,
+  customUuid?: string | null,
+): Promise<AccountSummary> {
+  if (!isTauriRuntime()) {
+    const trimmed = username.trim();
+    if (!/^[A-Za-z0-9_]{3,16}$/.test(trimmed)) {
+      throw new Error("离线玩家名称需为 3~16 位英文字母、数字或下划线");
+    }
+    const snap = loadPreviewAccountsSnapshot();
+    const target = snap.accounts.find((a) => a.id === accountId);
+    if (!target || target.accountType !== "offline") {
+      throw new Error("未找到可编辑的离线账号");
+    }
+    target.username = trimmed;
+    target.uuid =
+      customUuid && customUuid.trim()
+        ? customUuid.trim().toLowerCase()
+        : generatePreviewUuid(`OfflinePlayer:${trimmed}`);
+    target.customUuid = Boolean(customUuid && customUuid.trim());
+    target.lastUsedAt = Math.floor(Date.now() / 1000);
+    const saved = savePreviewAccountsSnapshot(snap);
+    return saved.accounts.find((a) => a.id === accountId)!;
+  }
+  return invoke<AccountSummary>("auth_update_offline_account", {
+    accountId,
+    username,
+    customUuid: customUuid?.trim() ? customUuid.trim() : null,
+  });
+}
+
+export async function authSetActiveAccount(
+  accountId: string,
+): Promise<AccountsSnapshot> {
+  if (!isTauriRuntime()) {
+    const snap = loadPreviewAccountsSnapshot();
+    snap.activeAccountId = accountId;
+    return savePreviewAccountsSnapshot(snap);
+  }
+  return invoke<AccountsSnapshot>("auth_set_active_account", { accountId });
+}
+
+export async function authRemoveAccount(
+  accountId: string,
+): Promise<AccountsSnapshot> {
+  if (!isTauriRuntime()) {
+    const snap = loadPreviewAccountsSnapshot();
+    snap.accounts = snap.accounts.filter((a) => a.id !== accountId);
+    if (snap.activeAccountId === accountId) {
+      snap.activeAccountId = snap.accounts[0]?.id ?? null;
+    }
+    return savePreviewAccountsSnapshot(snap);
+  }
+  return invoke<AccountsSnapshot>("auth_remove_account", { accountId });
+}
+
+export async function authRefreshAccount(
+  accountId: string,
+): Promise<AccountSummary> {
+  if (!isTauriRuntime()) {
+    const snap = loadPreviewAccountsSnapshot();
+    const found = snap.accounts.find((a) => a.id === accountId);
+    if (!found) {
+      throw new Error("未找到指定账号");
+    }
+    found.needsReauth = false;
+    found.lastUsedAt = Math.floor(Date.now() / 1000);
+    savePreviewAccountsSnapshot(snap);
+    return found;
+  }
+  return invoke<AccountSummary>("auth_refresh_account", { accountId });
+}
+
+export async function authMicrosoftStartDeviceCode(
+  clientId?: string | null,
+): Promise<MicrosoftDeviceCodeStart> {
+  if (!isTauriRuntime()) {
+    throw new Error(
+      "浏览器预览模式无法直连微软 OAuth 端点，请运行 `pnpm tauri dev` 在桌面端进行微软正版登录。",
+    );
+  }
+  return invoke<MicrosoftDeviceCodeStart>("auth_microsoft_start_device_code", {
+    clientId: clientId?.trim() ? clientId.trim() : null,
+  });
+}
+
+export async function authMicrosoftCompleteLogin(
+  flowId: string,
+): Promise<AccountSummary> {
+  if (!isTauriRuntime()) {
+    throw new Error("请在 Tauri 桌面端执行微软正版登录");
+  }
+  return invoke<AccountSummary>("auth_microsoft_complete_login", { flowId });
+}
+
+export async function authMicrosoftCancelLogin(
+  flowId: string,
+): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("auth_microsoft_cancel_login", { flowId });
+}
+
+export async function authYggdrasilProbeServer(
+  serverUrl: string,
+): Promise<YggdrasilServerInfo> {
+  if (!isTauriRuntime()) {
+    throw new Error(
+      "浏览器预览模式受限于 CORS 无法探测第三方皮肤站，请运行 `pnpm tauri dev` 在桌面端使用。",
+    );
+  }
+  return invoke<YggdrasilServerInfo>("auth_yggdrasil_probe_server", {
+    serverUrl,
+  });
+}
+
+export async function authYggdrasilRemoveServer(
+  apiRoot: string,
+): Promise<YggdrasilServerInfo[]> {
+  if (!isTauriRuntime()) {
+    const snap = loadPreviewAccountsSnapshot();
+    snap.yggdrasilServers = snap.yggdrasilServers.filter(
+      (s) => s.apiRoot !== apiRoot,
+    );
+    savePreviewAccountsSnapshot(snap);
+    return snap.yggdrasilServers;
+  }
+  return invoke<YggdrasilServerInfo[]>("auth_yggdrasil_remove_server", {
+    apiRoot,
+  });
+}
+
+export async function authYggdrasilLogin(
+  serverUrl: string,
+  username: string,
+  password: string,
+): Promise<YggdrasilLoginResult> {
+  if (!isTauriRuntime()) {
+    throw new Error("请在 Tauri 桌面端登录第三方皮肤站");
+  }
+  return invoke<YggdrasilLoginResult>("auth_yggdrasil_login", {
+    serverUrl,
+    username,
+    password,
+  });
+}
+
+export async function authYggdrasilSelectProfile(
+  pendingSessionId: string,
+  profileId: string,
+): Promise<AccountSummary> {
+  if (!isTauriRuntime()) {
+    throw new Error("请在 Tauri 桌面端选择皮肤站角色");
+  }
+  return invoke<AccountSummary>("auth_yggdrasil_select_profile", {
+    pendingSessionId,
+    profileId,
+  });
+}
+
+export async function authGetInjectorStatus(): Promise<AuthlibInjectorStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      installed: false,
+      version: null,
+      buildNumber: null,
+      jarPath: null,
+      sha256: null,
+      verified: false,
+    };
+  }
+  return invoke<AuthlibInjectorStatus>("auth_get_injector_status");
+}
+
+export async function authEnsureInjector(
+  forceRefresh = false,
+): Promise<AuthlibInjectorStatus> {
+  if (!isTauriRuntime()) {
+    throw new Error("浏览器预览模式无法下载本地 authlib-injector.jar");
+  }
+  return invoke<AuthlibInjectorStatus>("auth_ensure_injector", {
+    forceRefresh,
+  });
+}
+
+export async function listenMicrosoftLoginProgress(
+  handler: (event: MicrosoftLoginProgressEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<MicrosoftLoginProgressEvent>(
+    "auth-microsoft-progress",
+    (ev) => {
+      handler(ev.payload);
+    },
+  );
 }
 
 // ============================================================================
@@ -529,6 +945,17 @@ export async function listenJavaInstallProgress(
     return () => {};
   }
   return listen<DownloadProgressEvent>("java-runtime-progress", (ev) => {
+    handler(ev.payload);
+  });
+}
+
+export async function listenPlaytimeUpdated(
+  handler: (totalSeconds: number) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<number>("playtime-updated", (ev) => {
     handler(ev.payload);
   });
 }

@@ -1,8 +1,13 @@
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, State};
 
+use crate::auth::{
+    AccountSummary, AccountsSnapshot, AuthConfig, AuthlibInjectorStatus, MicrosoftDeviceCodeStart,
+    MicrosoftLoginProgressEvent, MicrosoftProgressCallback, YggdrasilLoginResult,
+    YggdrasilServerInfo,
+};
 use crate::java_runtime::{
     example_mirror_rules, DownloadProgressEvent, InstanceJavaOverride, JavaBuildPackage,
     JavaResolveRequest, JavaRuntimeConfig, JavaRuntimeEntry, JavaSelectionRef, MirrorRule,
@@ -16,6 +21,8 @@ use crate::models::{
 use crate::state::LauncherState;
 
 const JAVA_PROGRESS_EVENT: &str = "java-runtime-progress";
+const PLAYTIME_UPDATED_EVENT: &str = "playtime-updated";
+const AUTH_MICROSOFT_PROGRESS_EVENT: &str = "auth-microsoft-progress";
 
 #[tauri::command]
 pub fn get_launcher_info(state: State<'_, LauncherState>) -> LauncherInfo {
@@ -68,6 +75,7 @@ pub async fn create_instance(
         java_path: None,
         game_dir: game_dir.to_string_lossy().to_string(),
         created_at: now,
+        playtime_seconds: 0,
     };
 
     let mut guard = state.instances.lock().await;
@@ -291,17 +299,174 @@ pub async fn get_modrinth_project(
     launcher::fetch_modrinth_project(&state.modrinth, id_or_slug.trim()).await
 }
 
+// ============================================================================
+// 账号与统一登录认证 IPC 命令（离线 / 微软正版 / 第三方皮肤站）
+// ============================================================================
+
+#[tauri::command]
+pub async fn auth_get_snapshot(state: State<'_, LauncherState>) -> Result<AccountsSnapshot, String> {
+    Ok(state.auth_manager.get_snapshot().await)
+}
+
+#[tauri::command]
+pub async fn auth_get_config(state: State<'_, LauncherState>) -> Result<AuthConfig, String> {
+    Ok(state.auth_manager.get_auth_config().await)
+}
+
+#[tauri::command]
+pub async fn auth_update_config(
+    state: State<'_, LauncherState>,
+    config: AuthConfig,
+) -> Result<AuthConfig, String> {
+    state.auth_manager.update_auth_config(config).await
+}
+
+#[tauri::command]
+pub async fn auth_add_offline_account(
+    state: State<'_, LauncherState>,
+    username: String,
+    custom_uuid: Option<String>,
+) -> Result<AccountSummary, String> {
+    state
+        .auth_manager
+        .add_offline_account(&username, custom_uuid.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn auth_update_offline_account(
+    state: State<'_, LauncherState>,
+    account_id: String,
+    username: String,
+    custom_uuid: Option<String>,
+) -> Result<AccountSummary, String> {
+    state
+        .auth_manager
+        .update_offline_account(&account_id, &username, custom_uuid.as_deref())
+        .await
+}
+
+#[tauri::command]
+pub async fn auth_set_active_account(
+    state: State<'_, LauncherState>,
+    account_id: String,
+) -> Result<AccountsSnapshot, String> {
+    state.auth_manager.set_active_account(&account_id).await
+}
+
+#[tauri::command]
+pub async fn auth_remove_account(
+    state: State<'_, LauncherState>,
+    account_id: String,
+) -> Result<AccountsSnapshot, String> {
+    state.auth_manager.remove_account(&account_id).await
+}
+
+#[tauri::command]
+pub async fn auth_refresh_account(
+    state: State<'_, LauncherState>,
+    account_id: String,
+) -> Result<AccountSummary, String> {
+    state.auth_manager.refresh_account(&account_id).await
+}
+
+#[tauri::command]
+pub async fn auth_microsoft_start_device_code(
+    state: State<'_, LauncherState>,
+    client_id: Option<String>,
+) -> Result<MicrosoftDeviceCodeStart, String> {
+    state.auth_manager.start_microsoft_login(client_id).await
+}
+
+#[tauri::command]
+pub async fn auth_microsoft_complete_login(
+    app: AppHandle,
+    state: State<'_, LauncherState>,
+    flow_id: String,
+) -> Result<AccountSummary, String> {
+    let app_handle = app.clone();
+    let cb: MicrosoftProgressCallback = Arc::new(move |evt: MicrosoftLoginProgressEvent| {
+        let _ = app_handle.emit(AUTH_MICROSOFT_PROGRESS_EVENT, &evt);
+    });
+    state
+        .auth_manager
+        .complete_microsoft_login(&flow_id, Some(cb))
+        .await
+}
+
+#[tauri::command]
+pub async fn auth_microsoft_cancel_login(
+    state: State<'_, LauncherState>,
+    flow_id: String,
+) -> Result<bool, String> {
+    Ok(state.auth_manager.cancel_microsoft_login(&flow_id).await)
+}
+
+#[tauri::command]
+pub async fn auth_yggdrasil_probe_server(
+    state: State<'_, LauncherState>,
+    server_url: String,
+) -> Result<YggdrasilServerInfo, String> {
+    state.auth_manager.probe_yggdrasil_server(&server_url).await
+}
+
+#[tauri::command]
+pub async fn auth_yggdrasil_remove_server(
+    state: State<'_, LauncherState>,
+    api_root: String,
+) -> Result<Vec<YggdrasilServerInfo>, String> {
+    state.auth_manager.remove_yggdrasil_server(&api_root).await
+}
+
+#[tauri::command]
+pub async fn auth_yggdrasil_login(
+    state: State<'_, LauncherState>,
+    server_url: String,
+    username: String,
+    password: String,
+) -> Result<YggdrasilLoginResult, String> {
+    state
+        .auth_manager
+        .login_yggdrasil(&server_url, &username, &password)
+        .await
+}
+
+#[tauri::command]
+pub async fn auth_yggdrasil_select_profile(
+    state: State<'_, LauncherState>,
+    pending_session_id: String,
+    profile_id: String,
+) -> Result<AccountSummary, String> {
+    state
+        .auth_manager
+        .select_yggdrasil_profile(&pending_session_id, &profile_id)
+        .await
+}
+
+#[tauri::command]
+pub fn auth_get_injector_status(state: State<'_, LauncherState>) -> AuthlibInjectorStatus {
+    state.auth_manager.get_authlib_injector_status()
+}
+
+#[tauri::command]
+pub async fn auth_ensure_injector(
+    state: State<'_, LauncherState>,
+    force_refresh: Option<bool>,
+) -> Result<AuthlibInjectorStatus, String> {
+    state
+        .auth_manager
+        .ensure_authlib_injector(force_refresh.unwrap_or(false))
+        .await
+}
+
 #[tauri::command]
 pub async fn launch_instance(
+    app: AppHandle,
     state: State<'_, LauncherState>,
     instance_id: String,
-    player_name: String,
+    account_id: Option<String>,
+    player_name: Option<String>,
 ) -> Result<String, String> {
-    let trimmed_player = player_name.trim();
-    if trimmed_player.is_empty() {
-        return Err("Player name cannot be empty".to_string());
-    }
-
     let profile = {
         let guard = state.instances.lock().await;
         guard
@@ -311,5 +476,41 @@ pub async fn launch_instance(
             .ok_or_else(|| format!("Instance '{instance_id}' not found"))?
     };
 
-    launcher::launch_offline_instance(&profile, trimmed_player).await
+    let prepared_auth = match state
+        .auth_manager
+        .prepare_for_launch(account_id.as_deref())
+        .await
+    {
+        Ok(auth) => auth,
+        Err(err) => {
+            if let Some(name) = player_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let added = state.auth_manager.add_offline_account(name, None).await?;
+                state
+                    .auth_manager
+                    .prepare_for_launch(Some(&added.id))
+                    .await?
+            } else {
+                return Err(err);
+            }
+        }
+    };
+
+    let started_at = Instant::now();
+    let result = launcher::launch_authenticated_instance(&profile, &prepared_auth).await?;
+
+    let elapsed_secs = started_at.elapsed().as_secs();
+    if elapsed_secs > 0 {
+        {
+            let mut guard = state.instances.lock().await;
+            if let Some(item) = guard.iter_mut().find(|item| item.id == instance_id) {
+                item.playtime_seconds = item.playtime_seconds.saturating_add(elapsed_secs);
+            }
+            let _ = state.save_instances_sync(&guard);
+        }
+        if let Ok(total_secs) = state.add_playtime_seconds(elapsed_secs) {
+            let _ = app.emit(PLAYTIME_UPDATED_EVENT, total_secs);
+        }
+    }
+
+    Ok(result)
 }

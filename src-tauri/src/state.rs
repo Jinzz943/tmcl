@@ -1,9 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex as StdMutex;
 use tokio::sync::Mutex;
 
+use crate::auth::AuthManager;
 use crate::java_runtime::JavaRuntimeManager;
-use crate::models::{CrateDependencyInfo, InstanceProfile, LauncherInfo};
+use crate::models::{CrateDependencyInfo, InstanceProfile, LauncherInfo, LauncherStats};
 
 pub struct LauncherState {
     pub data_dir: PathBuf,
@@ -11,7 +13,9 @@ pub struct LauncherState {
     pub http_client: reqwest::Client,
     pub modrinth: ferinth::Ferinth<()>,
     pub instances: Mutex<Vec<InstanceProfile>>,
+    pub stats: StdMutex<LauncherStats>,
     pub java_manager: JavaRuntimeManager,
+    pub auth_manager: AuthManager,
 }
 
 impl LauncherState {
@@ -25,6 +29,7 @@ impl LauncherState {
         let _ = fs::create_dir_all(&minecraft_dir);
 
         let instances = load_instances(&data_dir);
+        let stats = load_stats(&data_dir, &instances);
 
         let http_client = reqwest::Client::builder()
             .user_agent(concat!("TMCL/", env!("CARGO_PKG_VERSION")))
@@ -32,6 +37,7 @@ impl LauncherState {
             .unwrap_or_default();
 
         let java_manager = JavaRuntimeManager::new(data_dir.clone(), http_client.clone());
+        let auth_manager = AuthManager::new(data_dir.clone(), http_client.clone());
 
         Self {
             data_dir,
@@ -39,8 +45,30 @@ impl LauncherState {
             http_client,
             modrinth: ferinth::Ferinth::default(),
             instances: Mutex::new(instances),
+            stats: StdMutex::new(stats),
             java_manager,
+            auth_manager,
         }
+    }
+
+    pub fn total_playtime_seconds(&self) -> u64 {
+        self.stats
+            .lock()
+            .map(|guard| guard.total_playtime_seconds)
+            .unwrap_or(0)
+    }
+
+    pub fn add_playtime_seconds(&self, delta_seconds: u64) -> Result<u64, String> {
+        let mut guard = self
+            .stats
+            .lock()
+            .map_err(|_| "Failed to lock launcher stats".to_string())?;
+        guard.total_playtime_seconds = guard.total_playtime_seconds.saturating_add(delta_seconds);
+        let total = guard.total_playtime_seconds;
+        let path = stats_file_path(&self.data_dir);
+        let content = serde_json::to_string_pretty(&*guard).map_err(|e| e.to_string())?;
+        fs::write(path, content).map_err(|e| e.to_string())?;
+        Ok(total)
     }
 
     pub fn info(&self) -> LauncherInfo {
@@ -51,6 +79,7 @@ impl LauncherState {
             arch: std::env::consts::ARCH.to_string(),
             data_dir: self.data_dir.to_string_lossy().to_string(),
             minecraft_dir: self.minecraft_dir.to_string_lossy().to_string(),
+            total_playtime_seconds: self.total_playtime_seconds(),
             core_crates: vec![
                 CrateDependencyInfo {
                     name: "lighty-launcher".to_string(),
@@ -91,10 +120,29 @@ fn instances_file_path(data_dir: &Path) -> PathBuf {
     data_dir.join("instances.json")
 }
 
+fn stats_file_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("stats.json")
+}
+
 fn load_instances(data_dir: &Path) -> Vec<InstanceProfile> {
     let path = instances_file_path(data_dir);
     let Ok(raw) = fs::read_to_string(path) else {
         return Vec::new();
     };
     serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn load_stats(data_dir: &Path, instances: &[InstanceProfile]) -> LauncherStats {
+    let path = stats_file_path(data_dir);
+    if let Ok(raw) = fs::read_to_string(path) {
+        if let Ok(stats) = serde_json::from_str::<LauncherStats>(&raw) {
+            return stats;
+        }
+    }
+    let total_playtime_seconds = instances
+        .iter()
+        .fold(0u64, |acc, item| acc.saturating_add(item.playtime_seconds));
+    LauncherStats {
+        total_playtime_seconds,
+    }
 }

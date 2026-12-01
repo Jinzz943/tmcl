@@ -36,6 +36,8 @@ sha2 = "0.10"
 hex = "0.4"
 zip = "8"
 url = "2"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
 
 # Authoritative Open-Source Minecraft Launcher Ecosystem Crates (GitHub / crates.io)
 # 1. LightyLauncherLib (https://github.com/Lighty-Launcher/LightyLauncherLib)

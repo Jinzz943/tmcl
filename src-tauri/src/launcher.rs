@@ -1,6 +1,7 @@
 use lighty_launcher::prelude::*;
 use serde::Deserialize;
 
+use crate::auth::{AccountType, PreparedLaunchAuth};
 use crate::models::{
     InstanceProfile, MinecraftVersionEntry, MinecraftVersionManifest, ModLoader,
     ModrinthProjectSummary,
@@ -80,9 +81,9 @@ pub async fn fetch_modrinth_project(
     })
 }
 
-pub async fn launch_offline_instance(
+pub async fn launch_authenticated_instance(
     profile: &InstanceProfile,
-    player_name: &str,
+    prepared_auth: &PreparedLaunchAuth,
 ) -> Result<String, String> {
     AppState::init("TMCL").map_err(|e| format!("Failed to initialize LightyLauncher: {e}"))?;
 
@@ -101,20 +102,45 @@ pub async fn launch_offline_instance(
         &profile.minecraft_version,
     );
 
-    let mut auth = OfflineAuth::new(player_name);
-    let user_profile = auth
-        .authenticate()
-        .await
-        .map_err(|e| format!("Offline authentication failed: {e}"))?;
+    let mut jvm_builder = instance
+        .launch(&prepared_auth.user_profile, JavaDistribution::Temurin)
+        .with_jvm_options()
+        .set("Xmx", format!("{}M", profile.memory_mb));
 
-    instance
-        .launch(&user_profile, JavaDistribution::Temurin)
+    for (key, value) in &prepared_auth.jvm_options {
+        jvm_builder = jvm_builder.set(key.clone(), value.clone());
+    }
+
+    let launch_builder = jvm_builder.done();
+    let launch_builder = if let Some(ref user_type) = prepared_auth.user_type_override {
+        launch_builder
+            .with_arguments()
+            .set(KEY_USER_TYPE, user_type.clone())
+            .done()
+    } else {
+        launch_builder
+    };
+
+    launch_builder
         .run()
         .await
         .map_err(|e| format!("Failed to launch Minecraft instance: {e}"))?;
 
+    let mode_label = match prepared_auth.account.account_type {
+        AccountType::Offline => "离线模式".to_string(),
+        AccountType::Microsoft => "微软正版".to_string(),
+        AccountType::AuthlibInjector => format!(
+            "外置登录 ({})",
+            prepared_auth
+                .account
+                .yggdrasil_server_name
+                .as_deref()
+                .unwrap_or("第三方皮肤站")
+        ),
+    };
+
     Ok(format!(
-        "Instance '{}' ({}) finished launching for {}",
-        profile.name, profile.minecraft_version, player_name
+        "实例「{}」({}) 已通过 {} 为玩家 {} 启动完成",
+        profile.name, profile.minecraft_version, mode_label, prepared_auth.account.username
     ))
 }

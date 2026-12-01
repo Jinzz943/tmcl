@@ -18,7 +18,15 @@ pub struct LauncherInfo {
     pub arch: String,
     pub data_dir: String,
     pub minecraft_dir: String,
+    pub total_playtime_seconds: u64,
     pub core_crates: Vec<CrateDependencyInfo>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LauncherStats {
+    #[serde(default)]
+    pub total_playtime_seconds: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +51,8 @@ pub struct InstanceProfile {
     pub java_path: Option<String>,
     pub game_dir: String,
     pub created_at: u64,
+    #[serde(default)]
+    pub playtime_seconds: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
