@@ -66,7 +66,8 @@ export const NAV_GROUPS: NavGroupConfig[] = [
       {
         id: "accounts",
         label: "账号管理",
-        description: "管理离线角色配置与微软正版登录入口",
+        description:
+          "管理离线模式、微软正版与第三方皮肤站（Authlib-Injector）账号",
         icon: UserCircle2,
       },
       {

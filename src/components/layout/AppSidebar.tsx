@@ -1,7 +1,16 @@
-import { Box, PanelLeftClose, PanelLeftOpen, ShieldCheck } from "lucide-react";
+import {
+  AlertTriangle,
+  Box,
+  Globe,
+  KeyRound,
+  PanelLeftClose,
+  PanelLeftOpen,
+  ShieldCheck,
+} from "lucide-react";
+import { PlayerAvatar } from "@/components/accounts/PlayerAvatar";
 import { NAV_GROUPS, type NavRouteId } from "@/constants/launcher";
 import { cn } from "@/lib/utils";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import type { AccountSummary } from "@/types/auth";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -16,7 +25,7 @@ interface AppSidebarProps {
   onSelectRoute: (route: NavRouteId) => void;
   collapsed: boolean;
   onToggleCollapse: () => void;
-  playerName: string;
+  activeAccount: AccountSummary | null;
   instanceCount: number;
   version: string;
   isDesktopRuntime: boolean;
@@ -27,12 +36,22 @@ export function AppSidebar({
   onSelectRoute,
   collapsed,
   onToggleCollapse,
-  playerName,
+  activeAccount,
   instanceCount,
   version,
   isDesktopRuntime,
 }: AppSidebarProps) {
-  const playerInitial = (playerName.trim()[0] ?? "S").toUpperCase();
+  const playerName = activeAccount?.username ?? "未登录";
+  const accountType = activeAccount?.accountType ?? "offline";
+  const accountModeText = !activeAccount
+    ? "点击登录或添加账号"
+    : activeAccount.needsReauth
+      ? "令牌已失效 · 需重登"
+      : activeAccount.accountType === "microsoft"
+        ? "微软正版 · 点击切换"
+        : activeAccount.accountType === "authlibInjector"
+          ? `${activeAccount.yggdrasilServerName ?? "皮肤站"} · 点击切换`
+          : "离线账号 · 点击切换";
 
   return (
     <aside
@@ -173,17 +192,18 @@ export function AppSidebar({
                 <button
                   type="button"
                   onClick={() => onSelectRoute("accounts")}
-                  className="rounded-full p-0.5 ring-1 ring-border transition hover:ring-primary cursor-pointer"
+                  className="rounded-lg p-0.5 ring-1 ring-border transition hover:ring-primary cursor-pointer"
                 >
-                  <Avatar className="size-8">
-                    <AvatarFallback className="bg-primary/15 font-semibold text-primary">
-                      {playerInitial}
-                    </AvatarFallback>
-                  </Avatar>
+                  <PlayerAvatar
+                    username={playerName}
+                    accountType={accountType}
+                    skinUrl={activeAccount?.skinUrl}
+                    size="sm"
+                  />
                 </button>
               </TooltipTrigger>
               <TooltipContent side="right">
-                当前玩家：{playerName || "未设置"}
+                当前玩家：{playerName}（{accountModeText}）
               </TooltipContent>
             </Tooltip>
 
@@ -208,18 +228,25 @@ export function AppSidebar({
               onClick={() => onSelectRoute("accounts")}
               className="flex w-full items-center gap-3 rounded-lg border border-sidebar-border bg-background/60 p-2.5 text-left transition hover:border-primary/40 hover:bg-sidebar-accent/70 cursor-pointer"
             >
-              <Avatar className="size-9 rounded-lg">
-                <AvatarFallback className="rounded-lg bg-primary/15 text-sm font-semibold text-primary">
-                  {playerInitial}
-                </AvatarFallback>
-              </Avatar>
+              <PlayerAvatar
+                username={playerName}
+                accountType={accountType}
+                skinUrl={activeAccount?.skinUrl}
+                size="md"
+              />
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium">
-                  {playerName || "未设置玩家名"}
-                </p>
-                <p className="flex items-center gap-1 text-[11px] text-muted-foreground">
-                  <ShieldCheck className="size-3 text-primary" />
-                  离线账号 · 点击切换
+                <p className="truncate text-sm font-medium">{playerName}</p>
+                <p className="flex items-center gap-1 truncate text-[11px] text-muted-foreground">
+                  {activeAccount?.needsReauth ? (
+                    <AlertTriangle className="size-3 shrink-0 text-amber-500" />
+                  ) : accountType === "microsoft" ? (
+                    <KeyRound className="size-3 shrink-0 text-sky-500" />
+                  ) : accountType === "authlibInjector" ? (
+                    <Globe className="size-3 shrink-0 text-violet-500" />
+                  ) : (
+                    <ShieldCheck className="size-3 shrink-0 text-primary" />
+                  )}
+                  <span className="truncate">{accountModeText}</span>
                 </p>
               </div>
             </button>

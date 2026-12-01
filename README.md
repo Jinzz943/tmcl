@@ -64,12 +64,38 @@ pnpm tauri build
 
 ## Git 管理规范与工具链
 
-本项目已接入完整的 Git 工作流工具链，远程仓库：`https://github.com/Jinzz943/tmcl.git`。
+本项目已接入基于 **Lefthook + aicommits + Commitlint + Commitizen** 的完整 Git 工作流，远程仓库：`https://github.com/Jinzz943/tmcl.git`。
 
-- **Husky + lint-staged**：`pre-commit` 自动对暂存的前端/配置文件执行 Prettier 格式化，并在修改 TypeScript 源码时执行 `pnpm typecheck`。
-- **Commitlint**：`commit-msg` 自动校验提交信息是否符合 [Conventional Commits](https://www.conventionalcommits.org/) 规范。
-- **Commitizen**：可运行 `pnpm commit` 进入交互式提交向导，自动生成规范的提交信息。
-- **Prettier**：可运行 `pnpm format` / `pnpm format:check` 统一代码风格。
+### 钩子与自动化检查（Lefthook）
+
+规则定义在 [lefthook.yml](./lefthook.yml)（本地个人覆盖可写在 git 忽略的 `lefthook-local.yml` 中），安装依赖时通过 `pnpm prepare` 自动挂载到 `.git/hooks/`：
+
+- **`pre-commit`**：
+  - 并行格式化暂存的前端/配置文件（Prettier）与暂存的 Rust 源码（`rustfmt --edition 2024`），并自动将格式化结果重新暂存（`stage_fixed`）。
+  - 当暂存区包含 `src/**/*.{ts,tsx}` 变更时，自动执行 `pnpm typecheck`。
+- **`commit-msg`**：使用 **Commitlint** 校验提交信息是否符合 [Conventional Commits](https://www.conventionalcommits.org/) 规范。
+- **`pre-push`**：并行执行前端 `pnpm typecheck` 与 Rust `cargo check --manifest-path src-tauri/Cargo.toml`。
+
+### 提交方式（aicommits & Commitizen）
+
+1. **AI 生成提交信息（推荐）**：
+   ```bash
+   # 首次使用：交互式配置 AI 服务商、API Key 与模型
+   pnpm commit:ai:setup
+
+   # 暂存变更后，自动生成符合 Conventional Commits 的提交信息并提交
+   git add <files>
+   pnpm commit:ai
+   ```
+   如需传递额外参数（例如一次生成 3 条候选或指定中文提示）：
+   ```bash
+   pnpm commit:ai -- -g 3
+   pnpm commit:ai -- -p "使用中文编写提交信息"
+   ```
+2. **手动交互式提交（Commitizen 备用）**：运行 `pnpm commit` 进入交互式提交向导。
+3. **代码格式化与检查**：
+   - 前端：`pnpm format` / `pnpm format:check` / `pnpm typecheck`
+   - Rust：`pnpm format:rust` / `pnpm check:rust`
 
 常用提交前缀：
 

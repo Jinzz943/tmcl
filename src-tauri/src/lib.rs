@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod java_runtime;
 
 mod commands;
@@ -30,6 +31,23 @@ pub fn run() {
             commands::curseforge_set_api_key,
             commands::curseforge_clear_api_key,
             commands::launch_instance,
+            commands::auth_get_snapshot,
+            commands::auth_get_config,
+            commands::auth_update_config,
+            commands::auth_add_offline_account,
+            commands::auth_update_offline_account,
+            commands::auth_set_active_account,
+            commands::auth_remove_account,
+            commands::auth_refresh_account,
+            commands::auth_microsoft_start_device_code,
+            commands::auth_microsoft_complete_login,
+            commands::auth_microsoft_cancel_login,
+            commands::auth_yggdrasil_probe_server,
+            commands::auth_yggdrasil_remove_server,
+            commands::auth_yggdrasil_login,
+            commands::auth_yggdrasil_select_profile,
+            commands::auth_get_injector_status,
+            commands::auth_ensure_injector,
             commands::java_list_runtimes,
             commands::java_verify_runtime,
             commands::java_get_config,

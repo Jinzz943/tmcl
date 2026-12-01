@@ -30,6 +30,7 @@ dist-ssr
 .env
 .env.*
 !.env.example
+lefthook-local.yml
 
 # Editor & OS files
 .vscode/*
