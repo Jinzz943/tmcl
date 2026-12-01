@@ -7,15 +7,21 @@ import {
   ExternalLink,
   FolderOpen,
   Gamepad2,
+  KeyRound,
   Layers,
   Play,
   Plus,
   RefreshCw,
   Search,
   Settings,
+  ShieldCheck,
   Trash2,
-  User,
+  UserCheck,
 } from "lucide-react";
+import AccountsView, {
+  accountKindBadgeClass,
+  accountKindLabel,
+} from "./components/AccountsView";
 import {
   createInstance,
   deleteInstance,
@@ -25,9 +31,11 @@ import {
   getModrinthProject,
   isTauriRuntime,
   launchInstance,
+  listAccounts,
   listInstances,
 } from "./services/tauri";
 import type {
+  AccountListResponse,
   InstanceProfile,
   JavaRuntimeInfo,
   LauncherInfo,
@@ -36,7 +44,7 @@ import type {
   ModrinthProjectSummary,
 } from "./types/launcher";
 
-type NavTab = "play" | "instances" | "mods" | "settings";
+type NavTab = "play" | "accounts" | "instances" | "mods" | "settings";
 
 const LOADERS: { id: ModLoader; label: string; badge: string }[] = [
   { id: "vanilla", label: "Vanilla", badge: "bg-zinc-700 text-zinc-100" },
@@ -62,8 +70,8 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string>("");
   const [manifest, setManifest] = useState<MinecraftVersionManifest | null>(null);
   const [javaRuntimes, setJavaRuntimes] = useState<JavaRuntimeInfo[]>([]);
+  const [accountData, setAccountData] = useState<AccountListResponse | null>(null);
 
-  const [playerName, setPlayerName] = useState("Steve");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isLaunching, setIsLaunching] = useState(false);
@@ -86,6 +94,15 @@ export default function App() {
     [instances, selectedId],
   );
 
+  const activeAccount = useMemo(() => {
+    const list = accountData?.accounts ?? [];
+    if (accountData?.activeAccountId) {
+      const matched = list.find((a) => a.id === accountData.activeAccountId);
+      if (matched) return matched;
+    }
+    return list[0] ?? null;
+  }, [accountData]);
+
   const releaseVersions = useMemo(
     () =>
       (manifest?.versions ?? [])
@@ -94,17 +111,24 @@ export default function App() {
     [manifest],
   );
 
+  async function refreshAccountsOnly() {
+    const accs = await listAccounts();
+    setAccountData(accs);
+  }
+
   async function refreshAll() {
     setErrorMessage(null);
     try {
-      const [info, instList, javas] = await Promise.all([
+      const [info, instList, javas, accs] = await Promise.all([
         getLauncherInfo(),
         listInstances(),
         detectJavaRuntimes(),
+        listAccounts(),
       ]);
       setLauncherInfo(info);
       setInstances(instList);
       setJavaRuntimes(javas);
+      setAccountData(accs);
       if (instList.length > 0) {
         setSelectedId((prev) => prev || instList[0].id);
       }
@@ -171,12 +195,20 @@ export default function App() {
       setErrorMessage("请先创建一个游戏实例");
       return;
     }
+    if (!activeAccount) {
+      setErrorMessage("请先在「账户认证」中添加并选择一个账户");
+      setActiveTab("accounts");
+      return;
+    }
     setIsLaunching(true);
     setErrorMessage(null);
-    setStatusMessage(`正在通过 lighty-launcher 准备并启动 ${selectedInstance.name}...`);
+    setStatusMessage(
+      `正在以 ${activeAccount.username} (${accountKindLabel(activeAccount.kind)}) 身份启动 ${selectedInstance.name}...`,
+    );
     try {
-      const msg = await launchInstance(selectedInstance.id, playerName);
+      const msg = await launchInstance(selectedInstance.id, activeAccount.id);
       setStatusMessage(msg);
+      await refreshAccountsOnly();
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
       setStatusMessage(null);
@@ -204,6 +236,7 @@ export default function App() {
 
   const navItems: { id: NavTab; label: string; icon: typeof Gamepad2 }[] = [
     { id: "play", label: "开始游戏", icon: Gamepad2 },
+    { id: "accounts", label: "账户认证", icon: KeyRound },
     { id: "instances", label: "实例管理", icon: Layers },
     { id: "mods", label: "模组发现", icon: Blocks },
     { id: "settings", label: "核心与环境", icon: Settings },
@@ -249,24 +282,43 @@ export default function App() {
           })}
         </nav>
 
-        {/* Account & Runtime footer */}
+        {/* Active Account & Runtime footer */}
         <div className="space-y-3 border-t border-zinc-800/80 p-4">
-          <div className="rounded-lg bg-zinc-950/70 p-3 ring-1 ring-zinc-800">
-            <label
-              htmlFor="player-name"
-              className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-zinc-400"
-            >
-              <User className="h-3.5 w-3.5 text-emerald-400" />
-              离线玩家名 (Microsoft OAuth 待接入)
-            </label>
-            <input
-              id="player-name"
-              value={playerName}
-              onChange={(e) => setPlayerName(e.target.value)}
-              className="w-full rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-sm text-zinc-100 outline-none focus:border-emerald-500"
-              placeholder="输入玩家名..."
-            />
-          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab("accounts")}
+            className="w-full rounded-xl bg-zinc-950/80 p-3 text-left ring-1 ring-zinc-800 transition hover:ring-emerald-500/40"
+          >
+            {activeAccount ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-sm font-semibold text-white">
+                    {activeAccount.username}
+                  </span>
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${accountKindBadgeClass(
+                      activeAccount.kind,
+                    )}`}
+                  >
+                    {accountKindLabel(activeAccount.kind)}
+                  </span>
+                </div>
+                <p className="truncate font-mono text-[10px] text-zinc-500">
+                  {activeAccount.uuid}
+                </p>
+                <div className="flex items-center justify-between text-[11px] text-emerald-400">
+                  <span>切换 / 管理账户</span>
+                  <UserCheck className="h-3.5 w-3.5" />
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between text-xs text-zinc-400">
+                <span>未登录账户 · 点击添加</span>
+                <KeyRound className="h-4 w-4 text-emerald-400" />
+              </div>
+            )}
+          </button>
+
           <div className="flex items-center justify-between text-xs text-zinc-500">
             <span>{isTauriRuntime() ? "Tauri 桌面模式" : "浏览器预览模式"}</span>
             <span>v{launcherInfo?.version ?? "0.1.0"}</span>
@@ -323,7 +375,7 @@ export default function App() {
                 <div className="flex flex-col justify-between gap-6 md:flex-row md:items-center">
                   <div className="space-y-2">
                     <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30">
-                      LightyLauncherLib + Daedalus 驱动
+                      LightyLauncherLib + 多模式认证驱动
                     </span>
                     <h3 className="text-2xl font-bold text-white">
                       {selectedInstance
@@ -335,6 +387,38 @@ export default function App() {
                         ? `Minecraft ${selectedInstance.minecraftVersion} · ${selectedInstance.loader.toUpperCase()} · ${selectedInstance.memoryMb} MB RAM`
                         : "前往「实例管理」创建一个 Vanilla / Fabric / Forge / NeoForge 实例。"}
                     </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-zinc-400">
+                      {activeAccount ? (
+                        <>
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${accountKindBadgeClass(
+                              activeAccount.kind,
+                            )}`}
+                          >
+                            {accountKindLabel(activeAccount.kind)}
+                          </span>
+                          <span className="font-medium text-zinc-200">
+                            {activeAccount.username}
+                          </span>
+                          <span className="font-mono text-[11px] text-zinc-500">
+                            ({activeAccount.uuid.slice(0, 8)}…)
+                          </span>
+                          {activeAccount.kind === "authlibInjector" && (
+                            <span className="rounded bg-sky-500/15 px-2 py-0.5 font-mono text-[10px] text-sky-300">
+                              -javaagent:authlib-injector.jar
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab("accounts")}
+                          className="text-amber-300 underline"
+                        >
+                          尚未选择账户，点击前往登录
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex items-center gap-3">
@@ -369,7 +453,16 @@ export default function App() {
               <section className="grid grid-cols-1 gap-4 md:grid-cols-3">
                 <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
                   <div className="flex items-center gap-2 text-xs text-zinc-400">
-                    <Layers className="h-4 w-4 text-emerald-400" />
+                    <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                    已配置账户
+                  </div>
+                  <p className="mt-2 text-2xl font-bold text-white">
+                    {accountData?.accounts.length ?? 0}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
+                  <div className="flex items-center gap-2 text-xs text-zinc-400">
+                    <Layers className="h-4 w-4 text-amber-400" />
                     已配置实例
                   </div>
                   <p className="mt-2 text-2xl font-bold text-white">
@@ -385,17 +478,17 @@ export default function App() {
                     {javaRuntimes.length}
                   </p>
                 </div>
-                <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
-                  <div className="flex items-center gap-2 text-xs text-zinc-400">
-                    <Blocks className="h-4 w-4 text-amber-400" />
-                    已接入权威 Rust 依赖库
-                  </div>
-                  <p className="mt-2 text-2xl font-bold text-white">
-                    {launcherInfo?.coreCrates.length ?? 4}
-                  </p>
-                </div>
               </section>
             </div>
+          )}
+
+          {activeTab === "accounts" && (
+            <AccountsView
+              accountData={accountData}
+              onAccountsChanged={refreshAccountsOnly}
+              onStatus={setStatusMessage}
+              onError={setErrorMessage}
+            />
           )}
 
           {activeTab === "instances" && (
@@ -683,6 +776,11 @@ export default function App() {
                 <div className="mt-3 space-y-1 text-xs text-zinc-400">
                   <p>数据目录：{launcherInfo?.dataDir ?? "-"}</p>
                   <p>Minecraft 目录：{launcherInfo?.minecraftDir ?? "-"}</p>
+                  <p>
+                    Authlib-Injector JAR：
+                    {accountData?.authlibInjector.jarPath ?? "-"} (
+                    {accountData?.authlibInjector.installed ? "已缓存" : "未下载"})
+                  </p>
                 </div>
 
                 <div className="mt-4 space-y-2">

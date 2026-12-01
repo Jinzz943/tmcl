@@ -4,6 +4,7 @@ use std::process::Command;
 use lighty_launcher::prelude::*;
 use serde::Deserialize;
 
+use crate::auth::{AccountKind, LaunchCredentials};
 use crate::models::{
     InstanceProfile, JavaRuntimeInfo, MinecraftVersionEntry, MinecraftVersionManifest, ModLoader,
     ModrinthProjectSummary,
@@ -83,11 +84,14 @@ pub async fn fetch_modrinth_project(
     })
 }
 
-pub async fn launch_offline_instance(
+/// Launches a Minecraft instance with verified credentials (`username`, `uuid`, `accessToken`)
+/// and injects JVM parameters (including `-javaagent:authlib-injector.jar=<API>` for external auth).
+pub async fn launch_instance_with_auth(
     profile: &InstanceProfile,
-    player_name: &str,
+    credentials: &LaunchCredentials,
 ) -> Result<String, String> {
-    AppState::init("TMCL").map_err(|e| format!("Failed to initialize LightyLauncher: {e}"))?;
+    // Idempotent initialization in case LauncherState wasn't initialized first.
+    let _ = AppState::init("TMCL");
 
     let loader = match profile.loader {
         ModLoader::Vanilla => Loader::Vanilla,
@@ -104,21 +108,39 @@ pub async fn launch_offline_instance(
         &profile.minecraft_version,
     );
 
-    let mut auth = OfflineAuth::new(player_name);
-    let user_profile = auth
-        .authenticate()
-        .await
-        .map_err(|e| format!("Offline authentication failed: {e}"))?;
+    let user_profile = credentials.to_lighty_user_profile();
 
-    instance
+    let mut jvm_builder = instance
         .launch(&user_profile, JavaDistribution::Temurin)
+        .with_jvm_options()
+        .set("Xmx", format!("{}M", profile.memory_mb));
+
+    for (key, value) in &credentials.jvm_options {
+        jvm_builder = jvm_builder.set(key.clone(), value.clone());
+    }
+
+    let launch_builder = jvm_builder
+        .done()
+        .with_arguments()
+        .set(KEY_USER_TYPE, credentials.user_type.clone())
+        .set(KEY_LAUNCHER_NAME, "TMCL")
+        .set(KEY_LAUNCHER_VERSION, env!("CARGO_PKG_VERSION"))
+        .done();
+
+    launch_builder
         .run()
         .await
         .map_err(|e| format!("Failed to launch Minecraft instance: {e}"))?;
 
+    let mode_label = match credentials.kind {
+        AccountKind::Microsoft => "微软正版 (MSA)",
+        AccountKind::Offline => "离线模式 (Offline)",
+        AccountKind::AuthlibInjector => "外置登录 (Authlib-Injector)",
+    };
+
     Ok(format!(
-        "Instance '{}' ({}) finished launching for {}",
-        profile.name, profile.minecraft_version, player_name
+        "实例「{}」({}) 已通过 {} 身份启动：{} [{}]",
+        profile.name, profile.minecraft_version, mode_label, credentials.username, credentials.uuid
     ))
 }
 

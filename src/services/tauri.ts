@@ -1,11 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { generateOfflineUuid } from "../utils/offlineUuid";
 import type {
+  AccountListResponse,
+  AccountView,
+  AuthlibInjectorStatus,
   CreateInstanceRequest,
+  DeviceCodeSession,
   InstanceProfile,
   JavaRuntimeInfo,
   LauncherInfo,
+  MicrosoftAuthProgressEvent,
   MinecraftVersionManifest,
   ModrinthProjectSummary,
+  YggdrasilLoginOutcome,
+  YggdrasilServerInfo,
 } from "../types/launcher";
 
 export function isTauriRuntime(): boolean {
@@ -39,11 +49,20 @@ const PREVIEW_CRATES = [
   },
 ];
 
-const STORAGE_KEY = "tmcl_preview_instances";
+const INSTANCES_STORAGE_KEY = "tmcl_preview_instances";
+const ACCOUNTS_STORAGE_KEY = "tmcl_preview_accounts_v1";
+const DEFAULT_MS_CLIENT_ID = "c36a9fb6-4f2a-41ff-90bd-ae7cc92031eb";
+
+interface PreviewAccountStore {
+  accounts: AccountView[];
+  activeAccountId: string | null;
+  msClientId: string;
+  authlibInjector: AuthlibInjectorStatus;
+}
 
 function loadPreviewInstances(): InstanceProfile[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(INSTANCES_STORAGE_KEY);
     if (raw) {
       return JSON.parse(raw) as InstanceProfile[];
     }
@@ -67,10 +86,69 @@ function loadPreviewInstances(): InstanceProfile[] {
 
 function savePreviewInstances(instances: InstanceProfile[]): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(instances));
+    localStorage.setItem(INSTANCES_STORAGE_KEY, JSON.stringify(instances));
   } catch {
     // ignore storage errors
   }
+}
+
+function loadPreviewAccountStore(): PreviewAccountStore {
+  try {
+    const raw = localStorage.getItem(ACCOUNTS_STORAGE_KEY);
+    if (raw) {
+      return JSON.parse(raw) as PreviewAccountStore;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const defaultOffline: AccountView = {
+    id: "offline-preview-steve",
+    kind: "offline",
+    username: "Steve",
+    uuid: generateOfflineUuid("Steve"),
+    userType: "legacy",
+    tokenPreview: "000000...0000",
+    xuid: null,
+    apiUrl: null,
+    serverName: null,
+    hasPrefetchedMeta: false,
+    skin: null,
+    cape: null,
+    hasGameOwnership: false,
+    expiresAt: null,
+    isExpired: false,
+    canRefresh: false,
+    createdAt: now,
+    lastUsedAt: now,
+  };
+  return {
+    accounts: [defaultOffline],
+    activeAccountId: defaultOffline.id,
+    msClientId: DEFAULT_MS_CLIENT_ID,
+    authlibInjector: {
+      installed: false,
+      jarPath: "%APPDATA%/tmcl/authlib-injector/authlib-injector.jar",
+      version: null,
+      sha256: null,
+    },
+  };
+}
+
+function savePreviewAccountStore(store: PreviewAccountStore): void {
+  try {
+    localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(store));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await openUrl(url);
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
 }
 
 export async function getLauncherInfo(): Promise<LauncherInfo> {
@@ -176,14 +254,235 @@ export async function getModrinthProject(
   return invoke<ModrinthProjectSummary>("get_modrinth_project", { idOrSlug });
 }
 
+// ============================================================================
+// Authentication & Account Management IPC
+// ============================================================================
+
+export async function listAccounts(): Promise<AccountListResponse> {
+  if (!isTauriRuntime()) {
+    return loadPreviewAccountStore();
+  }
+  return invoke<AccountListResponse>("list_accounts");
+}
+
+export async function setActiveAccount(accountId: string): Promise<AccountView> {
+  if (!isTauriRuntime()) {
+    const store = loadPreviewAccountStore();
+    const target = store.accounts.find((a) => a.id === accountId);
+    if (!target) {
+      throw new Error("账户不存在");
+    }
+    target.lastUsedAt = Math.floor(Date.now() / 1000);
+    store.activeAccountId = target.id;
+    savePreviewAccountStore(store);
+    return target;
+  }
+  return invoke<AccountView>("set_active_account", { accountId });
+}
+
+export async function removeAccount(accountId: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    const store = loadPreviewAccountStore();
+    store.accounts = store.accounts.filter((a) => a.id !== accountId);
+    if (store.activeAccountId === accountId) {
+      store.activeAccountId = store.accounts[0]?.id ?? null;
+    }
+    savePreviewAccountStore(store);
+    return;
+  }
+  return invoke<void>("remove_account", { accountId });
+}
+
+export async function createOfflineAccount(
+  username: string,
+  customUuid?: string,
+): Promise<AccountView> {
+  if (!isTauriRuntime()) {
+    const clean = username.trim();
+    if (!clean) {
+      throw new Error("玩家用户名不能为空");
+    }
+    const uuid = customUuid?.trim() || generateOfflineUuid(clean);
+    const now = Math.floor(Date.now() / 1000);
+    const created: AccountView = {
+      id: `offline-${now}-${Math.random().toString(16).slice(2, 8)}`,
+      kind: "offline",
+      username: clean,
+      uuid,
+      userType: "legacy",
+      tokenPreview: "000000...0000",
+      xuid: null,
+      apiUrl: null,
+      serverName: null,
+      hasPrefetchedMeta: false,
+      skin: null,
+      cape: null,
+      hasGameOwnership: false,
+      expiresAt: null,
+      isExpired: false,
+      canRefresh: false,
+      createdAt: now,
+      lastUsedAt: now,
+    };
+    const store = loadPreviewAccountStore();
+    store.accounts = [
+      ...store.accounts.filter((a) => !(a.kind === "offline" && a.uuid === uuid)),
+      created,
+    ];
+    store.activeAccountId = created.id;
+    savePreviewAccountStore(store);
+    return created;
+  }
+  return invoke<AccountView>("create_offline_account", {
+    username,
+    customUuid: customUuid?.trim() || null,
+  });
+}
+
+export async function startMicrosoftDeviceLogin(
+  clientId?: string,
+): Promise<DeviceCodeSession> {
+  if (!isTauriRuntime()) {
+    return {
+      deviceCode: "preview-device-code",
+      userCode: "TMCL-DEMO",
+      verificationUri: "https://www.microsoft.com/link",
+      expiresIn: 900,
+      interval: 5,
+      message: "浏览器预览模式演示设备码，真实登录请在 Tauri 桌面端运行。",
+      clientId: clientId?.trim() || DEFAULT_MS_CLIENT_ID,
+    };
+  }
+  return invoke<DeviceCodeSession>("start_microsoft_device_login", {
+    clientId: clientId?.trim() || null,
+  });
+}
+
+export async function completeMicrosoftDeviceLogin(
+  session: DeviceCodeSession,
+): Promise<AccountView> {
+  if (!isTauriRuntime()) {
+    throw new Error(
+      "浏览器预览模式受 CORS 限制无法直连微软 OAuth / Xbox / Mojang 接口；请在 Tauri 桌面端 (`pnpm tauri dev`) 完成真实 5 步正版登录。",
+    );
+  }
+  return invoke<AccountView>("complete_microsoft_device_login", {
+    clientId: session.clientId,
+    deviceCode: session.deviceCode,
+    interval: session.interval,
+    expiresIn: session.expiresIn,
+  });
+}
+
+export async function cancelMicrosoftDeviceLogin(): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  return invoke<void>("cancel_microsoft_device_login");
+}
+
+export async function onMicrosoftAuthProgress(
+  handler: (event: MicrosoftAuthProgressEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+  return listen<MicrosoftAuthProgressEvent>("auth://microsoft-progress", (e) => {
+    handler(e.payload);
+  });
+}
+
+export async function refreshAccount(accountId: string): Promise<AccountView> {
+  if (!isTauriRuntime()) {
+    throw new Error("浏览器预览模式无法刷新远程认证令牌，请在桌面端运行。");
+  }
+  return invoke<AccountView>("refresh_account", { accountId });
+}
+
+export async function discoverYggdrasilServer(
+  apiUrl: string,
+): Promise<YggdrasilServerInfo> {
+  if (!isTauriRuntime()) {
+    const normalized = apiUrl.trim().startsWith("http")
+      ? apiUrl.trim()
+      : `https://${apiUrl.trim()}`;
+    return {
+      apiUrl: normalized.endsWith("/") ? normalized : `${normalized}/`,
+      serverName: `${normalized} (浏览器预览模拟)`,
+      implementationName: "Yggdrasil Preview",
+      implementationVersion: "1.0.0",
+      homepage: normalized,
+      registerUrl: null,
+      skinDomains: [],
+      prefetchedMetaB64: btoa('{"meta":{"serverName":"Preview Yggdrasil"}}'),
+    };
+  }
+  return invoke<YggdrasilServerInfo>("discover_yggdrasil_server", { apiUrl });
+}
+
+export async function loginYggdrasilAccount(
+  apiUrl: string,
+  username: string,
+  password: string,
+): Promise<YggdrasilLoginOutcome> {
+  if (!isTauriRuntime()) {
+    throw new Error(
+      "浏览器预览模式受 CORS 限制无法直连第三方皮肤站 Yggdrasil API；请在 Tauri 桌面端运行。",
+    );
+  }
+  return invoke<YggdrasilLoginOutcome>("login_yggdrasil_account", {
+    apiUrl,
+    username,
+    password,
+  });
+}
+
+export async function selectYggdrasilProfile(params: {
+  apiUrl: string;
+  serverName: string;
+  prefetchedMetaB64: string;
+  accessToken: string;
+  clientToken: string;
+  profileId: string;
+  profileName: string;
+}): Promise<AccountView> {
+  if (!isTauriRuntime()) {
+    throw new Error("请在 Tauri 桌面端完成外置登录角色绑定。");
+  }
+  return invoke<AccountView>("select_yggdrasil_profile", params);
+}
+
+export async function ensureAuthlibInjector(
+  forceUpdate = false,
+): Promise<AuthlibInjectorStatus> {
+  if (!isTauriRuntime()) {
+    const store = loadPreviewAccountStore();
+    store.authlibInjector = {
+      installed: true,
+      jarPath: "%APPDATA%/tmcl/authlib-injector/authlib-injector.jar",
+      version: "1.2.8 (preview)",
+      sha256: "preview-checksum",
+    };
+    savePreviewAccountStore(store);
+    return store.authlibInjector;
+  }
+  return invoke<AuthlibInjectorStatus>("ensure_authlib_injector", {
+    forceUpdate,
+  });
+}
+
 export async function launchInstance(
   instanceId: string,
-  playerName: string,
+  accountId?: string | null,
 ): Promise<string> {
   if (!isTauriRuntime()) {
     throw new Error(
       "浏览器预览模式无法启动本地 JVM，请安装 Rust 后使用 `pnpm tauri dev` 运行桌面端。",
     );
   }
-  return invoke<string>("launch_instance", { instanceId, playerName });
+  return invoke<string>("launch_instance", {
+    instanceId,
+    accountId: accountId ?? null,
+    playerName: null,
+  });
 }

@@ -1,7 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use tokio::sync::Mutex;
 
+use crate::auth::store::AccountStore;
 use crate::models::{CrateDependencyInfo, InstanceProfile, LauncherInfo};
 
 pub struct LauncherState {
@@ -10,6 +13,8 @@ pub struct LauncherState {
     pub http_client: reqwest::Client,
     pub modrinth: ferinth::Ferinth,
     pub instances: Mutex<Vec<InstanceProfile>>,
+    pub accounts: Mutex<AccountStore>,
+    pub ms_login_cancel: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 impl LauncherState {
@@ -22,7 +27,11 @@ impl LauncherState {
         let _ = fs::create_dir_all(&data_dir);
         let _ = fs::create_dir_all(&minecraft_dir);
 
+        // Initialize LightyLauncher global paths once per process.
+        let _ = lighty_launcher::prelude::AppState::init("TMCL");
+
         let instances = load_instances(&data_dir);
+        let accounts = AccountStore::load(&data_dir);
 
         let http_client = reqwest::Client::builder()
             .user_agent(concat!("TMCL/", env!("CARGO_PKG_VERSION")))
@@ -35,6 +44,8 @@ impl LauncherState {
             http_client,
             modrinth: ferinth::Ferinth::default(),
             instances: Mutex::new(instances),
+            accounts: Mutex::new(accounts),
+            ms_login_cancel: Mutex::new(None),
         }
     }
 
