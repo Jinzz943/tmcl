@@ -24,7 +24,6 @@ import {
   detectJavaRuntimes,
   fetchMinecraftVersions,
   getLauncherInfo,
-  getModrinthProject,
   isTauriRuntime,
   launchInstance,
   listInstances,
@@ -37,7 +36,6 @@ import type {
   JavaRuntimeInfo,
   LauncherInfo,
   MinecraftVersionManifest,
-  ModrinthProjectSummary,
 } from "@/types/launcher";
 
 const THEME_STORAGE_KEY = "tmcl_theme";
@@ -111,12 +109,6 @@ export default function App() {
   const [createPresetVersion, setCreatePresetVersion] = useState<string | null>(
     null,
   );
-
-  // Modrinth state
-  const [modResult, setModResult] = useState<ModrinthProjectSummary | null>(
-    null,
-  );
-  const [isQueryingMod, setIsQueryingMod] = useState(false);
 
   const activeAccount = useMemo(() => {
     const { accounts, activeAccountId } = accountsSnapshot;
@@ -305,19 +297,6 @@ export default function App() {
     }
   }
 
-  async function handleLookupModrinth(slug: string) {
-    setIsQueryingMod(true);
-    try {
-      const result = await getModrinthProject(slug);
-      setModResult(result);
-    } catch (err) {
-      setModResult(null);
-      toast.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      setIsQueryingMod(false);
-    }
-  }
-
   function handleOpenCreateDialog(presetVersion?: string) {
     setCreatePresetVersion(presetVersion ?? null);
     setCreateDialogOpen(true);
@@ -479,9 +458,10 @@ export default function App() {
 
         {activeRoute === "mods" && (
           <ModsPage
-            modResult={modResult}
-            isQuerying={isQueryingMod}
-            onLookupModrinth={handleLookupModrinth}
+            instances={instances}
+            selectedInstanceId={selectedInstance?.id ?? ""}
+            versionIds={releaseVersions.map((version) => version.id)}
+            onOpenCreateInstance={() => handleOpenCreateDialog()}
           />
         )}
 

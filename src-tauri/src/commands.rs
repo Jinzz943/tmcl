@@ -8,12 +8,14 @@ use crate::auth::{
     MicrosoftLoginProgressEvent, MicrosoftProgressCallback, YggdrasilLoginResult,
     YggdrasilServerInfo,
 };
+use crate::curseforge::{self, CurseForgeStatus};
 use crate::java_runtime::{
-    example_mirror_rules, DownloadProgressEvent, InstanceJavaOverride, JavaBuildPackage,
-    JavaResolveRequest, JavaRuntimeConfig, JavaRuntimeEntry, JavaSelectionRef, MirrorRule,
-    ProviderDescriptor, ResolvedJavaResult, VersionMatchResult,
+    DownloadProgressEvent, InstanceJavaOverride, JavaBuildPackage, JavaResolveRequest,
+    JavaRuntimeConfig, JavaRuntimeEntry, JavaSelectionRef, MirrorRule, ProviderDescriptor,
+    ResolvedJavaResult, VersionMatchResult, example_mirror_rules,
 };
 use crate::launcher;
+use crate::marketplace::{self, ImportMarketplaceRequest, MarketplaceSearchRequest};
 use crate::models::{
     CreateInstanceRequest, InstanceProfile, JavaRuntimeInfo, LauncherInfo,
     MinecraftVersionManifest, ModrinthProjectSummary,
@@ -30,7 +32,9 @@ pub fn get_launcher_info(state: State<'_, LauncherState>) -> LauncherInfo {
 }
 
 #[tauri::command]
-pub async fn list_instances(state: State<'_, LauncherState>) -> Result<Vec<InstanceProfile>, String> {
+pub async fn list_instances(
+    state: State<'_, LauncherState>,
+) -> Result<Vec<InstanceProfile>, String> {
     let guard = state.instances.lock().await;
     Ok(guard.clone())
 }
@@ -457,6 +461,102 @@ pub async fn auth_ensure_injector(
         .auth_manager
         .ensure_authlib_injector(force_refresh.unwrap_or(false))
         .await
+}
+
+#[tauri::command]
+pub async fn search_mod_marketplace(
+    state: State<'_, LauncherState>,
+    request: MarketplaceSearchRequest,
+) -> Result<marketplace::MarketplaceSearchResponse, String> {
+    if request.source.trim().eq_ignore_ascii_case("curseforge") {
+        let key = state
+            .curseforge_api_key
+            .lock()
+            .await
+            .clone()
+            .ok_or_else(|| "请先填写 CurseForge API 密钥".to_string())?;
+        return curseforge::search_curseforge(&state.http_client, &key, request).await;
+    }
+    marketplace::search_marketplace(&state.http_client, request).await
+}
+
+#[tauri::command]
+pub async fn curseforge_get_status(
+    state: State<'_, LauncherState>,
+) -> Result<CurseForgeStatus, String> {
+    Ok(curseforge::status_of(
+        &*state.curseforge_api_key.lock().await,
+    ))
+}
+
+#[tauri::command]
+pub async fn curseforge_set_api_key(
+    state: State<'_, LauncherState>,
+    api_key: String,
+) -> Result<CurseForgeStatus, String> {
+    let key = curseforge::normalize_api_key(&api_key)?;
+    curseforge::validate_api_key(&state.http_client, &key).await?;
+    curseforge::write_api_key(&state.data_dir, &key)?;
+    let status = curseforge::status_of(&Some(key.clone()));
+    *state.curseforge_api_key.lock().await = Some(key);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn curseforge_clear_api_key(
+    state: State<'_, LauncherState>,
+) -> Result<CurseForgeStatus, String> {
+    curseforge::clear_api_key(&state.data_dir)?;
+    *state.curseforge_api_key.lock().await = None;
+    Ok(curseforge::status_of(&None))
+}
+
+#[tauri::command]
+pub async fn import_marketplace_project(
+    state: State<'_, LauncherState>,
+    request: ImportMarketplaceRequest,
+) -> Result<marketplace::ImportMarketplaceResult, String> {
+    let project_id = request.project_id.trim().to_string();
+    if project_id.is_empty() {
+        return Err("缺少项目 ID".into());
+    }
+    let instance_id = request.instance_id.trim().to_string();
+    if instance_id.is_empty() {
+        return Err("请选择要导入的实例".into());
+    }
+    let profile = {
+        let guard = state.instances.lock().await;
+        guard
+            .iter()
+            .find(|item| item.id == instance_id)
+            .cloned()
+            .ok_or_else(|| format!("找不到实例「{instance_id}」"))?
+    };
+    let cache = state.data_dir.join("cache");
+    let source = request.source.trim().to_ascii_lowercase();
+    match source.as_str() {
+        "curseforge" => {
+            let key = state
+                .curseforge_api_key
+                .lock()
+                .await
+                .clone()
+                .ok_or_else(|| "请先填写 CurseForge API 密钥".to_string())?;
+            curseforge::import_project(&state.http_client, &key, &profile, &cache, &project_id)
+                .await
+        }
+        "modrinth" | "" => {
+            marketplace::import_marketplace(
+                &state.modrinth,
+                &state.http_client,
+                &profile,
+                &cache,
+                &project_id,
+            )
+            .await
+        }
+        _ => Err("不支持的市场来源".into()),
+    }
 }
 
 #[tauri::command]

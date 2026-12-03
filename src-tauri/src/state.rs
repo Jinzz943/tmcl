@@ -4,6 +4,7 @@ use std::sync::Mutex as StdMutex;
 use tokio::sync::Mutex;
 
 use crate::auth::AuthManager;
+use crate::curseforge;
 use crate::java_runtime::JavaRuntimeManager;
 use crate::models::{CrateDependencyInfo, InstanceProfile, LauncherInfo, LauncherStats};
 
@@ -16,6 +17,7 @@ pub struct LauncherState {
     pub stats: StdMutex<LauncherStats>,
     pub java_manager: JavaRuntimeManager,
     pub auth_manager: AuthManager,
+    pub curseforge_api_key: Mutex<Option<String>>,
 }
 
 impl LauncherState {
@@ -38,6 +40,7 @@ impl LauncherState {
 
         let java_manager = JavaRuntimeManager::new(data_dir.clone(), http_client.clone());
         let auth_manager = AuthManager::new(data_dir.clone(), http_client.clone());
+        let curseforge_api_key = curseforge::load_api_key(&data_dir);
 
         Self {
             data_dir,
@@ -48,6 +51,7 @@ impl LauncherState {
             stats: StdMutex::new(stats),
             java_manager,
             auth_manager,
+            curseforge_api_key: Mutex::new(curseforge_api_key),
         }
     }
 
