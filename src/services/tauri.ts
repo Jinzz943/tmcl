@@ -13,6 +13,17 @@ import type {
   ResolvedJavaResult,
   VersionMatchResult,
 } from "../types/javaRuntime";
+import {
+  normalizeGameSettings,
+  DEFAULT_GAME_SETTINGS,
+} from "@/lib/gameSettings";
+import type {
+  GameUserSettings,
+  GlobalGameSettingsUpdate,
+  InstanceGameSettingsUpdate,
+  InstanceGameSettingsView,
+  UpdateInstanceGameSettingsRequest,
+} from "../types/gameSettings";
 import type {
   CreateInstanceRequest,
   InstanceProfile,
@@ -54,18 +65,42 @@ const PREVIEW_CRATES = [
 ];
 
 const STORAGE_KEY = "tmcl_preview_instances";
+const PREVIEW_GAME_SETTINGS_KEY = "tmcl_preview_game_settings";
+
+function normalizePreviewInstance(
+  raw: Partial<InstanceProfile>,
+): InstanceProfile {
+  return {
+    id: raw.id ?? "",
+    name: raw.name ?? "未命名实例",
+    minecraftVersion: raw.minecraftVersion ?? "1.21.4",
+    loader: raw.loader ?? "vanilla",
+    loaderVersion: raw.loaderVersion ?? "",
+    memoryMb: raw.memoryMb ?? 4096,
+    javaPath: raw.javaPath ?? null,
+    gameDir: raw.gameDir ?? "",
+    createdAt: raw.createdAt ?? 0,
+    inheritGameSettings: raw.inheritGameSettings !== false,
+    gameSettings: raw.gameSettings
+      ? normalizeGameSettings(raw.gameSettings)
+      : null,
+  };
+}
 
 function loadPreviewInstances(): InstanceProfile[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      return JSON.parse(raw) as InstanceProfile[];
+      const parsed = JSON.parse(raw) as Partial<InstanceProfile>[];
+      if (Array.isArray(parsed)) {
+        return parsed.map((item) => normalizePreviewInstance(item));
+      }
     }
   } catch {
     // ignore storage errors in preview mode
   }
   return [
-    {
+    normalizePreviewInstance({
       id: "fabric-1-21-4",
       name: "Fabric 优化整合",
       minecraftVersion: "1.21.4",
@@ -75,8 +110,51 @@ function loadPreviewInstances(): InstanceProfile[] {
       javaPath: null,
       gameDir: "~/tmcl/minecraft/instances/fabric-1-21-4",
       createdAt: Math.floor(Date.now() / 1000),
-    },
+      inheritGameSettings: true,
+      gameSettings: null,
+    }),
   ];
+}
+
+function loadPreviewGameSettings(): GameUserSettings {
+  try {
+    const raw = localStorage.getItem(PREVIEW_GAME_SETTINGS_KEY);
+    if (raw) {
+      return normalizeGameSettings(
+        JSON.parse(raw) as Partial<GameUserSettings>,
+      );
+    }
+  } catch {
+    // ignore storage errors in preview mode
+  }
+  return structuredClone(DEFAULT_GAME_SETTINGS);
+}
+
+function savePreviewGameSettings(settings: GameUserSettings): void {
+  try {
+    localStorage.setItem(
+      PREVIEW_GAME_SETTINGS_KEY,
+      JSON.stringify(normalizeGameSettings(settings)),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function previewInstanceView(
+  instance: InstanceProfile,
+): InstanceGameSettingsView {
+  const globalSettings = loadPreviewGameSettings();
+  const inherit = instance.inheritGameSettings !== false;
+  const custom = instance.gameSettings
+    ? normalizeGameSettings(instance.gameSettings)
+    : null;
+  return {
+    instanceId: instance.id,
+    inherit,
+    custom,
+    effective: !inherit && custom ? custom : globalSettings,
+  };
 }
 
 function savePreviewInstances(instances: InstanceProfile[]): void {
@@ -115,6 +193,8 @@ export async function createInstance(
   if (!isTauriRuntime()) {
     const list = loadPreviewInstances();
     const now = Math.floor(Date.now() / 1000);
+    const inherit = request.inheritGameSettings !== false;
+    const globalSettings = loadPreviewGameSettings();
     const created: InstanceProfile = {
       id: `${request.name.toLowerCase().replace(/[^a-z0-9_-]/g, "-")}-${now}`,
       name: request.name.trim(),
@@ -125,6 +205,8 @@ export async function createInstance(
       javaPath: null,
       gameDir: `%APPDATA%/tmcl/minecraft/instances/${now}`,
       createdAt: now,
+      inheritGameSettings: inherit,
+      gameSettings: inherit ? null : structuredClone(globalSettings),
     };
     const next = [...list, created];
     savePreviewInstances(next);
@@ -188,6 +270,89 @@ export async function getModrinthProject(
     };
   }
   return invoke<ModrinthProjectSummary>("get_modrinth_project", { idOrSlug });
+}
+
+export async function getGlobalGameSettings(): Promise<GameUserSettings> {
+  if (!isTauriRuntime()) {
+    return loadPreviewGameSettings();
+  }
+  return invoke<GameUserSettings>("get_global_game_settings");
+}
+
+export async function updateGlobalGameSettings(
+  settings: GameUserSettings,
+): Promise<GlobalGameSettingsUpdate> {
+  const normalized = normalizeGameSettings(settings);
+  if (!isTauriRuntime()) {
+    savePreviewGameSettings(normalized);
+    const appliedInstanceCount = loadPreviewInstances().filter(
+      (item) => item.inheritGameSettings !== false,
+    ).length;
+    return {
+      settings: normalized,
+      appliedInstanceCount,
+      failedInstances: [],
+    };
+  }
+  return invoke<GlobalGameSettingsUpdate>("update_global_game_settings", {
+    settings: normalized,
+  });
+}
+
+export async function getInstanceGameSettings(
+  instanceId: string,
+): Promise<InstanceGameSettingsView> {
+  if (!isTauriRuntime()) {
+    const instance = loadPreviewInstances().find(
+      (item) => item.id === instanceId,
+    );
+    if (!instance) {
+      throw new Error(`找不到游戏实例「${instanceId}」`);
+    }
+    return previewInstanceView(instance);
+  }
+  return invoke<InstanceGameSettingsView>("get_instance_game_settings", {
+    instanceId,
+  });
+}
+
+export async function updateInstanceGameSettings(
+  request: UpdateInstanceGameSettingsRequest,
+): Promise<InstanceGameSettingsUpdate> {
+  if (!isTauriRuntime()) {
+    const instances = loadPreviewInstances();
+    const index = instances.findIndex((item) => item.id === request.instanceId);
+    if (index < 0) {
+      throw new Error(`找不到游戏实例「${request.instanceId}」`);
+    }
+    const current = instances[index];
+    if (!current) {
+      throw new Error(`找不到游戏实例「${request.instanceId}」`);
+    }
+    const globalSettings = loadPreviewGameSettings();
+    if (request.inherit) {
+      current.inheritGameSettings = true;
+    } else {
+      current.inheritGameSettings = false;
+      current.gameSettings = normalizeGameSettings(
+        request.settings ?? current.gameSettings ?? globalSettings,
+      );
+    }
+    instances[index] = current;
+    savePreviewInstances(instances);
+    return {
+      instance: current,
+      view: previewInstanceView(current),
+    };
+  }
+  return invoke<InstanceGameSettingsUpdate>("update_instance_game_settings", {
+    request: {
+      ...request,
+      settings: request.settings
+        ? normalizeGameSettings(request.settings)
+        : null,
+    },
+  });
 }
 
 export async function launchInstance(

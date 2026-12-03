@@ -71,7 +71,7 @@ export const NAV_GROUPS: NavGroupConfig[] = [
       {
         id: "settings",
         label: "核心与设置",
-        description: "配置外观主题、默认内存、Java 运行时与引擎依赖",
+        description: "配置外观、全局游戏设置、Java 运行时与引擎依赖",
         icon: Settings,
       },
     ],

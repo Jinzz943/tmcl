@@ -1,5 +1,11 @@
 use serde::{Deserialize, Serialize};
 
+use crate::game_settings::GameUserSettings;
+
+fn inherit_game_settings_by_default() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CrateDependencyInfo {
@@ -43,6 +49,12 @@ pub struct InstanceProfile {
     pub java_path: Option<String>,
     pub game_dir: String,
     pub created_at: u64,
+    /// 为 true 时使用全局游戏设置；为 false 时使用 [`Self::game_settings`]。
+    #[serde(default = "inherit_game_settings_by_default")]
+    pub inherit_game_settings: bool,
+    /// 关闭继承后保存的独立副本。重新开启继承时仍保留，便于再切回去。
+    #[serde(default)]
+    pub game_settings: Option<GameUserSettings>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -53,6 +65,9 @@ pub struct CreateInstanceRequest {
     pub loader: ModLoader,
     pub loader_version: Option<String>,
     pub memory_mb: Option<u32>,
+    /// 缺省为 true：新实例跟随全局游戏设置。
+    #[serde(default = "inherit_game_settings_by_default")]
+    pub inherit_game_settings: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

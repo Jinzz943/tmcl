@@ -7,8 +7,10 @@ import {
   Play,
   Plus,
   Search,
+  SlidersHorizontal,
   Trash2,
 } from "lucide-react";
+import { InstanceGameSettingsDialog } from "@/components/instances/InstanceGameSettingsDialog";
 import { getLoaderMeta, MOD_LOADERS } from "@/constants/launcher";
 import { cn } from "@/lib/utils";
 import type { InstanceProfile, ModLoader } from "@/types/launcher";
@@ -41,6 +43,7 @@ interface InstancesPageProps {
   onSelectAndPlay: (id: string) => void;
   onDeleteInstance: (id: string) => Promise<void>;
   onOpenCreateInstance: () => void;
+  onInstanceUpdated: (instance: InstanceProfile) => void;
 }
 
 export function InstancesPage({
@@ -51,13 +54,20 @@ export function InstancesPage({
   onSelectAndPlay,
   onDeleteInstance,
   onOpenCreateInstance,
+  onInstanceUpdated,
 }: InstancesPageProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [loaderFilter, setLoaderFilter] = useState<"all" | ModLoader>("all");
   const [pendingDelete, setPendingDelete] = useState<InstanceProfile | null>(
     null,
   );
+  const [settingsInstanceId, setSettingsInstanceId] = useState<string | null>(
+    null,
+  );
   const [isDeleting, setIsDeleting] = useState(false);
+
+  const settingsInstance =
+    instances.find((item) => item.id === settingsInstanceId) ?? null;
 
   const filteredInstances = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -214,19 +224,37 @@ export function InstancesPage({
                     <span>最大内存：{inst.memoryMb} MB</span>
                   </div>
                   <div className="flex items-center gap-2">
+                    <SlidersHorizontal className="size-3.5 shrink-0 text-primary" />
+                    <span>
+                      {inst.inheritGameSettings === false
+                        ? "使用独立游戏设置"
+                        : "继承全局游戏设置"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
                     <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" />
                     <span className="truncate font-mono">{inst.gameDir}</span>
                   </div>
                 </CardContent>
 
-                <CardFooter className="justify-between gap-2 border-t pt-4">
-                  <Button
-                    variant={isSelected ? "secondary" : "outline"}
-                    size="sm"
-                    onClick={() => onSelectInstance(inst.id)}
-                  >
-                    {isSelected ? "已设为当前" : "设为当前"}
-                  </Button>
+                <CardFooter className="flex-wrap justify-between gap-2 border-t pt-4">
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      variant={isSelected ? "secondary" : "outline"}
+                      size="sm"
+                      onClick={() => onSelectInstance(inst.id)}
+                    >
+                      {isSelected ? "已设为当前" : "设为当前"}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setSettingsInstanceId(inst.id)}
+                    >
+                      <SlidersHorizontal className="size-3.5" />
+                      游戏设置
+                    </Button>
+                  </div>
                   <Button
                     size="sm"
                     disabled={isLaunching}
@@ -241,6 +269,12 @@ export function InstancesPage({
           })}
         </div>
       )}
+
+      <InstanceGameSettingsDialog
+        instance={settingsInstance}
+        onClose={() => setSettingsInstanceId(null)}
+        onUpdated={onInstanceUpdated}
+      />
 
       {/* Delete Confirmation Dialog */}
       <Dialog

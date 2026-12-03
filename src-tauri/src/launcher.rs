@@ -1,6 +1,9 @@
+use std::path::Path;
+
 use lighty_launcher::prelude::*;
 use serde::Deserialize;
 
+use crate::game_settings::{self, GameUserSettings};
 use crate::models::{
     InstanceProfile, MinecraftVersionEntry, MinecraftVersionManifest, ModLoader,
     ModrinthProjectSummary,
@@ -83,7 +86,11 @@ pub async fn fetch_modrinth_project(
 pub async fn launch_offline_instance(
     profile: &InstanceProfile,
     player_name: &str,
+    settings: &GameUserSettings,
 ) -> Result<String, String> {
+    // 游戏从 --gameDir 读取 options.txt，因此先把生效设置写入实例目录。
+    game_settings::apply_to_game_dir(Path::new(&profile.game_dir), settings)?;
+
     AppState::init("TMCL").map_err(|e| format!("Failed to initialize LightyLauncher: {e}"))?;
 
     let loader = match profile.loader {
@@ -109,6 +116,9 @@ pub async fn launch_offline_instance(
 
     instance
         .launch(&user_profile, JavaDistribution::Temurin)
+        .with_arguments()
+        .set(KEY_GAME_DIRECTORY, profile.game_dir.as_str())
+        .done()
         .run()
         .await
         .map_err(|e| format!("Failed to launch Minecraft instance: {e}"))?;

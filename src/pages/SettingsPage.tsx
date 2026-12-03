@@ -3,9 +3,11 @@ import {
   Cpu,
   ExternalLink,
   FolderOpen,
+  Monitor,
   Moon,
   SlidersHorizontal,
 } from "lucide-react";
+import { GlobalGameSettingsPanel } from "@/components/settings/GlobalGameSettingsPanel";
 import { JavaRuntimePanel } from "@/components/settings/JavaRuntimePanel";
 import type { JavaRuntimeInfo, LauncherInfo } from "@/types/launcher";
 import { Badge } from "@/components/ui/badge";
@@ -29,6 +31,8 @@ interface SettingsPageProps {
   theme: "dark" | "light";
   sidebarCollapsed: boolean;
   defaultMemoryMb: number;
+  instanceCount: number;
+  inheritingInstanceCount: number;
   isRefreshing: boolean;
   onToggleTheme: () => void;
   onToggleSidebar: () => void;
@@ -42,6 +46,8 @@ export function SettingsPage({
   theme,
   sidebarCollapsed,
   defaultMemoryMb,
+  instanceCount,
+  inheritingInstanceCount,
   isRefreshing: _isRefreshing,
   onToggleTheme,
   onToggleSidebar,
@@ -50,10 +56,14 @@ export function SettingsPage({
 }: SettingsPageProps) {
   return (
     <Tabs defaultValue="general" className="space-y-6">
-      <TabsList>
+      <TabsList className="max-w-full overflow-x-auto">
         <TabsTrigger value="general" className="gap-1.5">
           <SlidersHorizontal className="size-3.5" />
           通用与外观
+        </TabsTrigger>
+        <TabsTrigger value="game" className="gap-1.5">
+          <Monitor className="size-3.5" />
+          游戏设置
         </TabsTrigger>
         <TabsTrigger value="java" className="gap-1.5">
           <Cpu className="size-3.5" />
@@ -165,6 +175,13 @@ export function SettingsPage({
             </div>
           </CardContent>
         </Card>
+      </TabsContent>
+
+      <TabsContent value="game" className="space-y-6">
+        <GlobalGameSettingsPanel
+          instanceCount={instanceCount}
+          inheritingInstanceCount={inheritingInstanceCount}
+        />
       </TabsContent>
 
       {/* Java Runtimes */}

@@ -1,6 +1,7 @@
 pub mod java_runtime;
 
 mod commands;
+mod game_settings;
 mod launcher;
 mod models;
 mod state;
@@ -19,6 +20,10 @@ pub fn run() {
             commands::list_instances,
             commands::create_instance,
             commands::delete_instance,
+            commands::get_global_game_settings,
+            commands::update_global_game_settings,
+            commands::get_instance_game_settings,
+            commands::update_instance_game_settings,
             commands::fetch_minecraft_versions,
             commands::detect_java_runtimes,
             commands::get_modrinth_project,

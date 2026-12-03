@@ -369,6 +369,11 @@ export default function App() {
             onSelectAndPlay={(id) => void handleLaunch(id)}
             onDeleteInstance={handleDeleteInstance}
             onOpenCreateInstance={() => handleOpenCreateDialog()}
+            onInstanceUpdated={(updated) => {
+              setInstances((prev) =>
+                prev.map((item) => (item.id === updated.id ? updated : item)),
+              );
+            }}
           />
         )}
 
@@ -409,6 +414,11 @@ export default function App() {
             theme={theme}
             sidebarCollapsed={sidebarCollapsed}
             defaultMemoryMb={defaultMemoryMb}
+            instanceCount={instances.length}
+            inheritingInstanceCount={
+              instances.filter((item) => item.inheritGameSettings !== false)
+                .length
+            }
             isRefreshing={isRefreshing}
             onToggleTheme={() =>
               setTheme((prev) => (prev === "dark" ? "light" : "dark"))

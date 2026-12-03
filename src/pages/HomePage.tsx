@@ -275,7 +275,10 @@ export function HomePage({
                         </Badge>
                       </div>
                       <p className="truncate font-mono text-xs text-muted-foreground">
-                        MC {inst.minecraftVersion} · {inst.memoryMb} MB RAM
+                        MC {inst.minecraftVersion} · {inst.memoryMb} MB RAM ·{" "}
+                        {inst.inheritGameSettings === false
+                          ? "独立游戏设置"
+                          : "继承全局设置"}
                       </p>
                     </div>
                     {isSelected ? (
@@ -366,9 +369,9 @@ export function HomePage({
                   <FolderOpen className="size-4" />
                 </div>
                 <div>
-                  <p className="text-sm font-medium">环境与 Java 设置</p>
+                  <p className="text-sm font-medium">游戏设置与 Java</p>
                   <p className="text-xs text-muted-foreground">
-                    查看目录路径、JVM 探测与核心库信息
+                    管理全局游戏内选项、目录路径与 Java 运行时
                   </p>
                 </div>
               </div>

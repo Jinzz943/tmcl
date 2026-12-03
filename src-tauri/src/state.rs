@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
 
+use crate::game_settings::{self, GameUserSettings};
 use crate::java_runtime::JavaRuntimeManager;
 use crate::models::{CrateDependencyInfo, InstanceProfile, LauncherInfo};
 
@@ -11,6 +12,7 @@ pub struct LauncherState {
     pub http_client: reqwest::Client,
     pub modrinth: ferinth::Ferinth<()>,
     pub instances: Mutex<Vec<InstanceProfile>>,
+    pub game_settings: Mutex<GameUserSettings>,
     pub java_manager: JavaRuntimeManager,
 }
 
@@ -25,6 +27,7 @@ impl LauncherState {
         let _ = fs::create_dir_all(&minecraft_dir);
 
         let instances = load_instances(&data_dir);
+        let game_settings = game_settings::load_global(&data_dir);
 
         let http_client = reqwest::Client::builder()
             .user_agent(concat!("TMCL/", env!("CARGO_PKG_VERSION")))
@@ -39,6 +42,7 @@ impl LauncherState {
             http_client,
             modrinth: ferinth::Ferinth::default(),
             instances: Mutex::new(instances),
+            game_settings: Mutex::new(game_settings),
             java_manager,
         }
     }

@@ -27,6 +27,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
+import { Switch } from "@/components/ui/switch";
 
 interface CreateInstanceDialogProps {
   open: boolean;
@@ -52,12 +53,14 @@ export function CreateInstanceDialog({
   const [loader, setLoader] = useState<ModLoader>("fabric");
   const [loaderVersion, setLoaderVersion] = useState("");
   const [memoryMb, setMemoryMb] = useState(defaultMemoryMb);
+  const [inheritGameSettings, setInheritGameSettings] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
       setMinecraftVersion(defaultVersion);
       setMemoryMb(defaultMemoryMb);
+      setInheritGameSettings(true);
       setFormError(null);
     }
   }, [open, defaultVersion, defaultMemoryMb]);
@@ -76,6 +79,7 @@ export function CreateInstanceDialog({
       loaderVersion:
         loader === "vanilla" ? undefined : loaderVersion.trim() || undefined,
       memoryMb,
+      inheritGameSettings,
     });
     setName("");
     setLoaderVersion("");
@@ -84,7 +88,7 @@ export function CreateInstanceDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[520px]">
+      <DialogContent className="max-h-[min(90vh,820px)] overflow-y-auto sm:max-w-[520px]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Layers className="size-4 text-primary" />
@@ -204,6 +208,22 @@ export function CreateInstanceDialog({
               <span>8 GB</span>
               <span>16 GB</span>
             </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
+            <div className="space-y-0.5">
+              <Label htmlFor="create-inherit-game-settings">
+                继承全局游戏设置
+              </Label>
+              <p className="text-xs text-muted-foreground">
+                开启后使用启动器里的语言、画面、声音和界面选项。关闭后会复制当前全局设置，之后可在实例里单独修改。
+              </p>
+            </div>
+            <Switch
+              id="create-inherit-game-settings"
+              checked={inheritGameSettings}
+              onCheckedChange={setInheritGameSettings}
+            />
           </div>
 
           <DialogFooter className="pt-2">

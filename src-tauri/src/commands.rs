@@ -3,10 +3,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, State};
 
+use crate::game_settings::{
+    self, GameUserSettings, GlobalGameSettingsUpdate, InstanceGameSettingsUpdate,
+    InstanceGameSettingsView, UpdateInstanceGameSettingsRequest,
+};
 use crate::java_runtime::{
-    example_mirror_rules, DownloadProgressEvent, InstanceJavaOverride, JavaBuildPackage,
-    JavaResolveRequest, JavaRuntimeConfig, JavaRuntimeEntry, JavaSelectionRef, MirrorRule,
-    ProviderDescriptor, ResolvedJavaResult, VersionMatchResult,
+    DownloadProgressEvent, InstanceJavaOverride, JavaBuildPackage, JavaResolveRequest,
+    JavaRuntimeConfig, JavaRuntimeEntry, JavaSelectionRef, MirrorRule, ProviderDescriptor,
+    ResolvedJavaResult, VersionMatchResult, example_mirror_rules,
 };
 use crate::launcher;
 use crate::models::{
@@ -23,7 +27,9 @@ pub fn get_launcher_info(state: State<'_, LauncherState>) -> LauncherInfo {
 }
 
 #[tauri::command]
-pub async fn list_instances(state: State<'_, LauncherState>) -> Result<Vec<InstanceProfile>, String> {
+pub async fn list_instances(
+    state: State<'_, LauncherState>,
+) -> Result<Vec<InstanceProfile>, String> {
     let guard = state.instances.lock().await;
     Ok(guard.clone())
 }
@@ -58,6 +64,18 @@ pub async fn create_instance(
     let game_dir = state.minecraft_dir.join("instances").join(&id);
     std::fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
 
+    let global_settings = state.game_settings.lock().await.clone();
+    let inherit_game_settings = request.inherit_game_settings;
+    let instance_game_settings = if inherit_game_settings {
+        None
+    } else {
+        Some(global_settings.clone())
+    };
+    game_settings::apply_to_game_dir(
+        &game_dir,
+        instance_game_settings.as_ref().unwrap_or(&global_settings),
+    )?;
+
     let profile = InstanceProfile {
         id,
         name: trimmed_name.to_string(),
@@ -68,6 +86,8 @@ pub async fn create_instance(
         java_path: None,
         game_dir: game_dir.to_string_lossy().to_string(),
         created_at: now,
+        inherit_game_settings,
+        game_settings: instance_game_settings,
     };
 
     let mut guard = state.instances.lock().await;
@@ -89,6 +109,87 @@ pub async fn delete_instance(
     }
     state.save_instances_sync(&guard)?;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn get_global_game_settings(
+    state: State<'_, LauncherState>,
+) -> Result<GameUserSettings, String> {
+    Ok(state.game_settings.lock().await.clone())
+}
+
+#[tauri::command]
+pub async fn update_global_game_settings(
+    state: State<'_, LauncherState>,
+    settings: GameUserSettings,
+) -> Result<GlobalGameSettingsUpdate, String> {
+    let settings = settings.normalized();
+    {
+        let mut guard = state.game_settings.lock().await;
+        *guard = settings.clone();
+        game_settings::save_global(&state.data_dir, &settings)?;
+    }
+    let instances = state.instances.lock().await.clone();
+    let (applied_instance_count, failed_instances) =
+        game_settings::apply_to_inheriting(&instances, &settings);
+    Ok(GlobalGameSettingsUpdate {
+        settings,
+        applied_instance_count,
+        failed_instances,
+    })
+}
+
+#[tauri::command]
+pub async fn get_instance_game_settings(
+    state: State<'_, LauncherState>,
+    instance_id: String,
+) -> Result<InstanceGameSettingsView, String> {
+    let global = state.game_settings.lock().await.clone();
+    let instances = state.instances.lock().await;
+    let profile = instances
+        .iter()
+        .find(|item| item.id == instance_id)
+        .ok_or_else(|| format!("找不到游戏实例「{instance_id}」"))?;
+    Ok(game_settings::build_view(profile, &global))
+}
+
+#[tauri::command]
+pub async fn update_instance_game_settings(
+    state: State<'_, LauncherState>,
+    request: UpdateInstanceGameSettingsRequest,
+) -> Result<InstanceGameSettingsUpdate, String> {
+    let global = state.game_settings.lock().await.clone();
+    let mut instances = state.instances.lock().await;
+    let Some(index) = instances
+        .iter()
+        .position(|item| item.id == request.instance_id)
+    else {
+        return Err(format!("找不到游戏实例「{}」", request.instance_id));
+    };
+    let original = instances[index].clone();
+    let settings_to_apply = game_settings::assign_instance_settings(
+        &mut instances[index],
+        &global,
+        request.inherit,
+        request.settings,
+    );
+    if let Err(err) = state.save_instances_sync(&instances) {
+        instances[index] = original;
+        return Err(err);
+    }
+    let updated = instances[index].clone();
+    if let Err(err) = game_settings::apply_to_game_dir(
+        std::path::Path::new(&updated.game_dir),
+        &settings_to_apply,
+    ) {
+        instances[index] = original;
+        let _ = state.save_instances_sync(&instances);
+        return Err(err);
+    }
+    Ok(InstanceGameSettingsUpdate {
+        instance: updated.clone(),
+        view: game_settings::build_view(&updated, &global),
+    })
 }
 
 #[tauri::command]
@@ -302,6 +403,7 @@ pub async fn launch_instance(
         return Err("Player name cannot be empty".to_string());
     }
 
+    let global_settings = state.game_settings.lock().await.clone();
     let profile = {
         let guard = state.instances.lock().await;
         guard
@@ -310,6 +412,7 @@ pub async fn launch_instance(
             .cloned()
             .ok_or_else(|| format!("Instance '{instance_id}' not found"))?
     };
+    let settings = game_settings::effective_settings(&profile, &global_settings).clone();
 
-    launcher::launch_offline_instance(&profile, trimmed_player).await
+    launcher::launch_offline_instance(&profile, trimmed_player, &settings).await
 }

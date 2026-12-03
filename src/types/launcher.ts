@@ -1,3 +1,5 @@
+import type { GameUserSettings } from "@/types/gameSettings";
+
 export type ModLoader = "vanilla" | "fabric" | "quilt" | "forge" | "neoforge";
 
 export interface CrateDependencyInfo {
@@ -27,6 +29,10 @@ export interface InstanceProfile {
   javaPath?: string | null;
   gameDir: string;
   createdAt: number;
+  /** 为 true 时使用全局游戏设置。旧数据缺省视为继承。 */
+  inheritGameSettings: boolean;
+  /** 关闭继承后的独立副本；继承开启时可能仍保留上一份副本。 */
+  gameSettings: GameUserSettings | null;
 }
 
 export interface CreateInstanceRequest {
@@ -35,6 +41,8 @@ export interface CreateInstanceRequest {
   loader: ModLoader;
   loaderVersion?: string;
   memoryMb?: number;
+  /** 缺省为 true。 */
+  inheritGameSettings?: boolean;
 }
 
 export interface MinecraftVersionEntry {
