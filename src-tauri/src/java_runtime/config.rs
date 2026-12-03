@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::java_runtime::version_match::{default_version_rules, MinecraftJavaRule};
+use crate::java_runtime::version_match::{MinecraftJavaRule, default_version_rules};
 
 pub const CONFIG_FILE_NAME: &str = "java_runtime_config.json";
 pub const MANAGED_MARKER_FILE: &str = ".tmcl-managed-runtime.json";
@@ -186,10 +186,7 @@ pub struct JavaRuntimeConfig {
 
 impl JavaRuntimeConfig {
     pub fn default_for_data_dir(data_dir: &Path) -> Self {
-        let managed_install_dir = data_dir
-            .join("runtimes")
-            .to_string_lossy()
-            .to_string();
+        let managed_install_dir = data_dir.join("runtimes").to_string_lossy().to_string();
 
         Self {
             providers: vec![

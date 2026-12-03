@@ -21,7 +21,10 @@ pub fn err_https_required(url: &str) -> String {
 }
 
 pub fn err_cancelled(provider: &str, stage: InstallStage) -> String {
-    format!("用户已取消操作（来源：{provider}，阶段：{}）", stage_label(stage))
+    format!(
+        "用户已取消操作（来源：{provider}，阶段：{}）",
+        stage_label(stage)
+    )
 }
 
 pub fn err_http_status(provider: &str, stage: InstallStage, status: u16, url: &str) -> String {
@@ -110,9 +113,7 @@ pub fn err_uninstall_not_managed(target: &str) -> String {
 }
 
 pub fn err_uninstall_outside_managed_dir(path: &str) -> String {
-    format!(
-        "安全保护：目标路径位于托管目录之外，已禁止删除：{path}"
-    )
+    format!("安全保护：目标路径位于托管目录之外，已禁止删除：{path}")
 }
 
 pub fn err_no_compatible_java(mc_version: &str, required_major: u32) -> String {

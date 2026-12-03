@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
-use crate::java_runtime::config::{ManagedRuntimeMarker, MANAGED_MARKER_FILE};
+use crate::java_runtime::config::{MANAGED_MARKER_FILE, ManagedRuntimeMarker};
 use crate::java_runtime::messages;
 use crate::java_runtime::types::{
     ArchType, JavaRuntimeEntry, JavaRuntimeError, PlatformTarget, RuntimeKind, RuntimeOrigin,
@@ -197,9 +197,9 @@ pub fn validate_manual_java_path(
         file_name == "java"
     };
     if !expected_name_ok {
-        return Err(JavaRuntimeError::new(messages::err_manual_path_not_java_exe(
-            trimmed,
-        )));
+        return Err(JavaRuntimeError::new(
+            messages::err_manual_path_not_java_exe(trimmed),
+        ));
     }
 
     let entry = probe_java_executable(&path, RuntimeOrigin::Manual, "手动指定".to_string(), None);
@@ -213,9 +213,7 @@ pub fn validate_manual_java_path(
         )));
     }
 
-    if entry.arch != target_platform.arch
-        || (target_platform.arch.is_64bit() && !entry.is_64bit)
-    {
+    if entry.arch != target_platform.arch || (target_platform.arch.is_64bit() && !entry.is_64bit) {
         return Err(JavaRuntimeError::new(
             messages::err_manual_path_arch_mismatch(
                 trimmed,
@@ -229,10 +227,7 @@ pub fn validate_manual_java_path(
 }
 
 /// 扫描全部来源（托管目录、手动路径、JAVA_HOME、PATH、常见安装目录）并去重返回。
-pub fn discover_all_runtimes(
-    managed_dir: &Path,
-    manual_paths: &[String],
-) -> Vec<JavaRuntimeEntry> {
+pub fn discover_all_runtimes(managed_dir: &Path, manual_paths: &[String]) -> Vec<JavaRuntimeEntry> {
     let mut candidates = Vec::new();
 
     // 1. 启动器托管目录（最高优先级）
@@ -343,11 +338,7 @@ pub fn stable_path_id(normalized_path: &str) -> String {
 }
 
 fn java_binary_name() -> &'static str {
-    if cfg!(windows) {
-        "java.exe"
-    } else {
-        "java"
-    }
+    if cfg!(windows) { "java.exe" } else { "java" }
 }
 
 fn collect_managed_candidates(managed_dir: &Path, out: &mut Vec<DiscoveryCandidate>) {
@@ -448,13 +439,19 @@ fn collect_common_dir_candidates(out: &mut Vec<DiscoveryCandidate>) {
         for (base, label) in [
             (PathBuf::from(&pf).join("Java"), "Oracle / OpenJDK"),
             (PathBuf::from(&pf86).join("Java"), "Oracle / OpenJDK (x86)"),
-            (PathBuf::from(&pf).join("Eclipse Adoptium"), "Eclipse Adoptium"),
+            (
+                PathBuf::from(&pf).join("Eclipse Adoptium"),
+                "Eclipse Adoptium",
+            ),
             (PathBuf::from(&pf).join("AdoptOpenJDK"), "AdoptOpenJDK"),
             (PathBuf::from(&pf).join("Zulu"), "Azul Zulu"),
             (PathBuf::from(&pf).join("Azul"), "Azul"),
             (PathBuf::from(&pf).join("Microsoft"), "Microsoft OpenJDK"),
             (PathBuf::from(&pf).join("BellSoft"), "BellSoft Liberica"),
-            (PathBuf::from(&pf).join("Amazon Corretto"), "Amazon Corretto"),
+            (
+                PathBuf::from(&pf).join("Amazon Corretto"),
+                "Amazon Corretto",
+            ),
             (PathBuf::from(&pf).join("Semeru"), "IBM Semeru"),
             (
                 PathBuf::from(&pf86)

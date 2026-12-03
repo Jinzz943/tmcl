@@ -11,17 +11,17 @@ use tokio::net::TcpListener;
 use zip::write::SimpleFileOptions;
 
 use crate::java_runtime::config::{
-    InstanceJavaOverride, JavaRuntimeConfig, JavaSelectionRef, ManagedRuntimeMarker, MirrorConfig,
-    MirrorMode, MirrorRule, ProviderConfig, MANAGED_MARKER_FILE,
+    InstanceJavaOverride, JavaRuntimeConfig, JavaSelectionRef, MANAGED_MARKER_FILE,
+    ManagedRuntimeMarker, MirrorConfig, MirrorMode, MirrorRule, ProviderConfig,
 };
 use crate::java_runtime::installer::{
-    extract_zip_safely, validate_relative_path, verify_file_checksum, RuntimeVerifier,
+    RuntimeVerifier, extract_zip_safely, validate_relative_path, verify_file_checksum,
 };
 use crate::java_runtime::manager::JavaRuntimeManager;
 use crate::java_runtime::mirror::{resolve_candidate_urls, validate_download_url};
 use crate::java_runtime::probe::{
-    deduplicate_candidates, parse_java_major_version, parse_java_probe_output,
-    probe_java_executable, validate_manual_java_path, DiscoveryCandidate,
+    DiscoveryCandidate, deduplicate_candidates, parse_java_major_version, parse_java_probe_output,
+    probe_java_executable, validate_manual_java_path,
 };
 use crate::java_runtime::provider::{JavaProvider, ProviderQueryContext, ProviderRegistry};
 use crate::java_runtime::types::{
@@ -30,7 +30,7 @@ use crate::java_runtime::types::{
     ResolutionSource, RuntimeKind, RuntimeOrigin, VerificationStatus,
 };
 use crate::java_runtime::version_match::{
-    default_version_rules, match_minecraft_version, MinecraftJavaRule,
+    MinecraftJavaRule, default_version_rules, match_minecraft_version,
 };
 
 // ============================================================================
@@ -237,10 +237,22 @@ impl JavaProvider for MockStaticProvider {
 fn test_version_matching_default_rules() {
     let rules = default_version_rules();
 
-    assert_eq!(match_minecraft_version("1.7.10", Some("forge"), &rules).recommended_major, 8);
-    assert_eq!(match_minecraft_version("1.8.9", None, &rules).recommended_major, 8);
-    assert_eq!(match_minecraft_version("1.12.2", Some("forge"), &rules).recommended_major, 8);
-    assert_eq!(match_minecraft_version("1.16.5", None, &rules).recommended_major, 8);
+    assert_eq!(
+        match_minecraft_version("1.7.10", Some("forge"), &rules).recommended_major,
+        8
+    );
+    assert_eq!(
+        match_minecraft_version("1.8.9", None, &rules).recommended_major,
+        8
+    );
+    assert_eq!(
+        match_minecraft_version("1.12.2", Some("forge"), &rules).recommended_major,
+        8
+    );
+    assert_eq!(
+        match_minecraft_version("1.16.5", None, &rules).recommended_major,
+        8
+    );
 
     // 1.17 推荐 17，兼容 16 与 17
     let m17 = match_minecraft_version("1.17.1", None, &rules);
@@ -248,21 +260,54 @@ fn test_version_matching_default_rules() {
     assert!(m17.compatible_majors.contains(&16));
     assert!(m17.compatible_majors.contains(&17));
 
-    assert_eq!(match_minecraft_version("1.18.2", None, &rules).recommended_major, 17);
-    assert_eq!(match_minecraft_version("1.19.4", Some("fabric"), &rules).recommended_major, 17);
-    assert_eq!(match_minecraft_version("1.20.1", Some("forge"), &rules).recommended_major, 17);
-    assert_eq!(match_minecraft_version("1.20.4", None, &rules).recommended_major, 17);
+    assert_eq!(
+        match_minecraft_version("1.18.2", None, &rules).recommended_major,
+        17
+    );
+    assert_eq!(
+        match_minecraft_version("1.19.4", Some("fabric"), &rules).recommended_major,
+        17
+    );
+    assert_eq!(
+        match_minecraft_version("1.20.1", Some("forge"), &rules).recommended_major,
+        17
+    );
+    assert_eq!(
+        match_minecraft_version("1.20.4", None, &rules).recommended_major,
+        17
+    );
 
     // 1.20.5+ 及 24w14a 起要求 Java 21
-    assert_eq!(match_minecraft_version("1.20.5", None, &rules).recommended_major, 21);
-    assert_eq!(match_minecraft_version("1.20.5-pre1", None, &rules).recommended_major, 21);
-    assert_eq!(match_minecraft_version("1.21.4", Some("neoforge"), &rules).recommended_major, 21);
-    assert_eq!(match_minecraft_version("24w14a", None, &rules).recommended_major, 21);
-    assert_eq!(match_minecraft_version("21w44a", None, &rules).recommended_major, 17);
-    assert_eq!(match_minecraft_version("20w17a", None, &rules).recommended_major, 8);
+    assert_eq!(
+        match_minecraft_version("1.20.5", None, &rules).recommended_major,
+        21
+    );
+    assert_eq!(
+        match_minecraft_version("1.20.5-pre1", None, &rules).recommended_major,
+        21
+    );
+    assert_eq!(
+        match_minecraft_version("1.21.4", Some("neoforge"), &rules).recommended_major,
+        21
+    );
+    assert_eq!(
+        match_minecraft_version("24w14a", None, &rules).recommended_major,
+        21
+    );
+    assert_eq!(
+        match_minecraft_version("21w44a", None, &rules).recommended_major,
+        17
+    );
+    assert_eq!(
+        match_minecraft_version("20w17a", None, &rules).recommended_major,
+        8
+    );
 
     // 26.1+ 要求 Java 25
-    assert_eq!(match_minecraft_version("26.1", None, &rules).recommended_major, 25);
+    assert_eq!(
+        match_minecraft_version("26.1", None, &rules).recommended_major,
+        25
+    );
 }
 
 #[test]
@@ -302,7 +347,8 @@ fn test_version_matching_custom_configurable_rule() {
 
 #[test]
 fn test_mirror_url_resolution_and_https_enforcement() {
-    let official = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21/app.zip";
+    let official =
+        "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21/app.zip";
     let cfg_fallback = MirrorConfig {
         enabled: true,
         mode: MirrorMode::FallbackOnly,
@@ -435,8 +481,7 @@ fn test_reject_invalid_manual_paths() {
     assert!(err_missing.is_err());
 
     // 2. 传入目录而非文件
-    let err_dir =
-        validate_manual_java_path(&dir.to_string_lossy(), PlatformTarget::windows_x64());
+    let err_dir = validate_manual_java_path(&dir.to_string_lossy(), PlatformTarget::windows_x64());
     assert!(err_dir.is_err());
 
     // 3. 文件名不是 java.exe
@@ -622,9 +667,7 @@ async fn test_checksum_failure_and_provider_fallback_and_priority_switch() {
         "损坏文件绝不能被标记为可用运行时"
     );
     let staging_dir = manager.get_config().managed_dir_path().join(".staging");
-    let staging_entries = fs::read_dir(&staging_dir)
-        .map(|rd| rd.count())
-        .unwrap_or(0);
+    let staging_entries = fs::read_dir(&staging_dir).map(|rd| rd.count()).unwrap_or(0);
     assert_eq!(staging_entries, 0, "校验失败后必须删除临时文件");
 
     // 场景 2：开启全部 3 个来源（A 校验失败 → B HTTP 503 → 自动回退到 C 成功）
@@ -737,7 +780,10 @@ async fn test_checksum_failure_and_provider_fallback_and_priority_switch() {
     let system_bin = system_fake_dir.join("bin");
     fs::create_dir_all(&system_bin).unwrap();
     let system_java = system_bin.join(if cfg!(windows) { "java.exe" } else { "java" });
-    File::create(&system_java).unwrap().write_all(b"system-java").unwrap();
+    File::create(&system_java)
+        .unwrap()
+        .write_all(b"system-java")
+        .unwrap();
 
     // 将外部路径写入 manual_paths（绕过验证仅用于模拟系统/手动 Java 在列表中的存在）
     let mut cfg_with_manual = manager.get_config();
@@ -770,7 +816,10 @@ async fn test_checksum_failure_and_provider_fallback_and_priority_switch() {
     assert!(Path::new(&installed_21.path).exists());
 
     // 防止篡改：若托管目录内缺少 .tmcl-managed-runtime.json 标记文件也必须拒绝卸载
-    let java8_dir = manager.get_config().managed_dir_path().join(&installed_8.id);
+    let java8_dir = manager
+        .get_config()
+        .managed_dir_path()
+        .join(&installed_8.id);
     fs::remove_file(java8_dir.join(MANAGED_MARKER_FILE)).unwrap();
     assert!(
         manager.uninstall_managed_runtime(&installed_8.id).is_err(),

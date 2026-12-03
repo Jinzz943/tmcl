@@ -10,19 +10,19 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha1::Digest as _;
 use sha2::Digest as _;
 
-use crate::java_runtime::config::{ManagedRuntimeMarker, MirrorConfig, MANAGED_MARKER_FILE};
+use crate::java_runtime::config::{MANAGED_MARKER_FILE, ManagedRuntimeMarker, MirrorConfig};
 use crate::java_runtime::messages;
 use crate::java_runtime::mirror::{resolve_candidate_urls, validate_download_url};
 use crate::java_runtime::probe::{find_java_exe_in_dir, probe_java_executable};
 use crate::java_runtime::provider::mojang::{
-    fetch_and_verify_mojang_manifest, MojangManifestFileEntry,
+    MojangManifestFileEntry, fetch_and_verify_mojang_manifest,
 };
 use crate::java_runtime::types::{
     ChecksumAlgorithm, ChecksumSpec, DownloadProgressEvent, InstallStage, JavaBuildPackage,
@@ -247,8 +247,8 @@ pub async fn install_build_package(
     let source_detail = format!("启动器托管 ({})", build.provider_name);
     let probed = verifier.verify_installed(&java_exe, marker.clone(), source_detail.clone());
 
-    let arch_ok = probed.arch == build.platform.arch
-        && (!build.platform.arch.is_64bit() || probed.is_64bit);
+    let arch_ok =
+        probed.arch == build.platform.arch && (!build.platform.arch.is_64bit() || probed.is_64bit);
     let major_ok = probed.major_version == Some(build.major_version);
     if probed.verification_status != VerificationStatus::Verified || !major_ok || !arch_ok {
         return Err(JavaRuntimeError::with_context(
@@ -370,7 +370,10 @@ async fn install_zip_archive(
         build.file_size,
         Some(build.file_size),
         80.0,
-        format!("正在进行 {} 校验和校验...", build.checksum.algorithm.as_str()),
+        format!(
+            "正在进行 {} 校验和校验...",
+            build.checksum.algorithm.as_str()
+        ),
     );
 
     if let Err(err) = verify_file_checksum(&archive_path, &build.checksum, &build.provider_id) {
@@ -540,7 +543,10 @@ async fn install_mojang_manifest(
             downloaded_so_far,
             Some(total_bytes),
             pct,
-            format!("正在下载并校验 Mojang 运行时文件（{}）...", rel_path.display()),
+            format!(
+                "正在下载并校验 Mojang 运行时文件（{}）...",
+                rel_path.display()
+            ),
         );
     }
 
@@ -759,7 +765,11 @@ async fn download_single_artifact(
         JavaRuntimeError::with_context(
             provider_id,
             InstallStage::Downloading,
-            messages::err_network(provider_name, InstallStage::Downloading, "所有下载地址均失败"),
+            messages::err_network(
+                provider_name,
+                InstallStage::Downloading,
+                "所有下载地址均失败",
+            ),
         )
     }))
 }

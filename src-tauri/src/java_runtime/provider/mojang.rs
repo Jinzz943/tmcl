@@ -28,14 +28,13 @@ use sha1::{Digest as _, Sha1};
 use crate::java_runtime::config::MirrorConfig;
 use crate::java_runtime::messages;
 use crate::java_runtime::mirror::{resolve_candidate_urls, validate_download_url};
-use crate::java_runtime::provider::{fetch_json_with_mirrors, JavaProvider, ProviderQueryContext};
+use crate::java_runtime::provider::{JavaProvider, ProviderQueryContext, fetch_json_with_mirrors};
 use crate::java_runtime::types::{
     ArchType, ChecksumAlgorithm, ChecksumSpec, InstallStage, JavaBuildPackage, JavaRuntimeError,
     OsType, PackageFormat, PlatformTarget, ProviderDescriptor, RuntimeKind,
 };
 
-pub const MOJANG_JAVA_RUNTIME_ALL_JSON: &str =
-    "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+pub const MOJANG_JAVA_RUNTIME_ALL_JSON: &str = "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 
 pub const MOJANG_DOCS_URL: &str = "https://minecraft.wiki/w/Java_Edition_version_manifest";
 
@@ -135,12 +134,23 @@ impl JavaProvider for MojangRuntimeProvider {
         ProviderDescriptor {
             id: self.id().to_string(),
             display_name: self.display_name().to_string(),
-            description: "与 Minecraft 官方启动器同源的 Java Runtime 元数据清单（JRE，逐文件 SHA-1 校验）".to_string(),
+            description:
+                "与 Minecraft 官方启动器同源的 Java Runtime 元数据清单（JRE，逐文件 SHA-1 校验）"
+                    .to_string(),
             supported_platforms: vec![
                 PlatformTarget::windows_x64(),
-                PlatformTarget { os: OsType::Linux, arch: ArchType::X64 },
-                PlatformTarget { os: OsType::MacOs, arch: ArchType::X64 },
-                PlatformTarget { os: OsType::MacOs, arch: ArchType::Arm64 },
+                PlatformTarget {
+                    os: OsType::Linux,
+                    arch: ArchType::X64,
+                },
+                PlatformTarget {
+                    os: OsType::MacOs,
+                    arch: ArchType::X64,
+                },
+                PlatformTarget {
+                    os: OsType::MacOs,
+                    arch: ArchType::Arm64,
+                },
             ],
             supported_majors: vec![8, 16, 17, 21, 25],
             documentation_url: MOJANG_DOCS_URL.to_string(),
@@ -161,7 +171,11 @@ impl JavaProvider for MojangRuntimeProvider {
             JavaRuntimeError::with_context(
                 self.id(),
                 InstallStage::QueryMetadata,
-                messages::err_no_matching_build(self.display_name(), major_version, &platform.label()),
+                messages::err_no_matching_build(
+                    self.display_name(),
+                    major_version,
+                    &platform.label(),
+                ),
             )
         })?;
 
@@ -170,7 +184,11 @@ impl JavaProvider for MojangRuntimeProvider {
             return Err(JavaRuntimeError::with_context(
                 self.id(),
                 InstallStage::QueryMetadata,
-                messages::err_no_matching_build(self.display_name(), major_version, &platform.label()),
+                messages::err_no_matching_build(
+                    self.display_name(),
+                    major_version,
+                    &platform.label(),
+                ),
             ));
         }
 
@@ -194,7 +212,11 @@ impl JavaProvider for MojangRuntimeProvider {
             JavaRuntimeError::with_context(
                 self.id(),
                 InstallStage::QueryMetadata,
-                messages::err_no_matching_build(self.display_name(), major_version, &platform.label()),
+                messages::err_no_matching_build(
+                    self.display_name(),
+                    major_version,
+                    &platform.label(),
+                ),
             )
         })?;
 
@@ -244,7 +266,11 @@ impl JavaProvider for MojangRuntimeProvider {
             return Err(JavaRuntimeError::with_context(
                 self.id(),
                 InstallStage::QueryMetadata,
-                messages::err_no_matching_build(self.display_name(), major_version, &platform.label()),
+                messages::err_no_matching_build(
+                    self.display_name(),
+                    major_version,
+                    &platform.label(),
+                ),
             ));
         }
 

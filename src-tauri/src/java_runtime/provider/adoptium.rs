@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use crate::java_runtime::config::MirrorConfig;
 use crate::java_runtime::messages;
-use crate::java_runtime::provider::{fetch_json_with_mirrors, JavaProvider, ProviderQueryContext};
+use crate::java_runtime::provider::{JavaProvider, ProviderQueryContext, fetch_json_with_mirrors};
 use crate::java_runtime::types::{
     ArchType, ChecksumAlgorithm, ChecksumSpec, InstallStage, JavaBuildPackage, JavaRuntimeError,
     OsType, PackageFormat, PlatformTarget, ProviderDescriptor, RuntimeKind,
@@ -117,7 +117,11 @@ impl JavaProvider for AdoptiumTemurinProvider {
             JavaRuntimeError::with_context(
                 self.id(),
                 InstallStage::QueryMetadata,
-                messages::err_no_matching_build(self.display_name(), major_version, &platform.label()),
+                messages::err_no_matching_build(
+                    self.display_name(),
+                    major_version,
+                    &platform.label(),
+                ),
             )
         })?;
         let os = Self::os_param(platform.os);
@@ -203,7 +207,11 @@ impl JavaProvider for AdoptiumTemurinProvider {
             return Err(JavaRuntimeError::with_context(
                 self.id(),
                 InstallStage::QueryMetadata,
-                messages::err_no_matching_build(self.display_name(), major_version, &platform.label()),
+                messages::err_no_matching_build(
+                    self.display_name(),
+                    major_version,
+                    &platform.label(),
+                ),
             ));
         }
 

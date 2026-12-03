@@ -14,10 +14,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::java_runtime::config::{
     InstanceJavaOverride, InstanceJavaOverrideStore, JavaRuntimeConfig, JavaSelectionRef,
-    ManagedRuntimeMarker, MANAGED_MARKER_FILE,
+    MANAGED_MARKER_FILE, ManagedRuntimeMarker,
 };
 use crate::java_runtime::installer::{
-    install_build_package, CancelToken, ProgressCallback, RuntimeVerifier, SystemJavaVerifier,
+    CancelToken, ProgressCallback, RuntimeVerifier, SystemJavaVerifier, install_build_package,
 };
 use crate::java_runtime::messages;
 use crate::java_runtime::probe::{
@@ -96,13 +96,12 @@ impl JavaRuntimeManager {
         self.config.read().unwrap().clone()
     }
 
-    pub fn update_config(&self, mut next: JavaRuntimeConfig) -> Result<JavaRuntimeConfig, JavaRuntimeError> {
+    pub fn update_config(
+        &self,
+        mut next: JavaRuntimeConfig,
+    ) -> Result<JavaRuntimeConfig, JavaRuntimeError> {
         if next.managed_install_dir.trim().is_empty() {
-            next.managed_install_dir = self
-                .data_dir
-                .join("runtimes")
-                .to_string_lossy()
-                .to_string();
+            next.managed_install_dir = self.data_dir.join("runtimes").to_string_lossy().to_string();
         }
         fs::create_dir_all(next.managed_dir_path()).map_err(|e| {
             JavaRuntimeError::new(format!(
@@ -110,8 +109,7 @@ impl JavaRuntimeManager {
                 next.managed_install_dir
             ))
         })?;
-        next.save(&self.data_dir)
-            .map_err(JavaRuntimeError::new)?;
+        next.save(&self.data_dir).map_err(JavaRuntimeError::new)?;
         *self.config.write().unwrap() = next.clone();
         Ok(next)
     }
@@ -185,7 +183,10 @@ impl JavaRuntimeManager {
                 };
                 let java_exe = dir.join(&marker.java_relative_path);
                 let source_detail = format!("启动器托管 ({})", marker.provider_name);
-                out.push(self.verifier.verify_installed(&java_exe, marker, source_detail));
+                out.push(
+                    self.verifier
+                        .verify_installed(&java_exe, marker, source_detail),
+                );
             }
         }
         for raw in &cfg.manual_paths {
@@ -274,7 +275,9 @@ impl JavaRuntimeManager {
             let runtimes = self.list_runtimes();
             let matched = match sel {
                 JavaSelectionRef::ManagedId(id) => runtimes.iter().find(|r| &r.id == id),
-                JavaSelectionRef::ManualPath(p) => runtimes.iter().find(|r| paths_equal(&r.path, p)),
+                JavaSelectionRef::ManualPath(p) => {
+                    runtimes.iter().find(|r| paths_equal(&r.path, p))
+                }
             };
             let runtime = matched.ok_or_else(|| {
                 JavaRuntimeError::new("无法设为默认：目标 Java 运行时不存在或尚未添加")
@@ -480,8 +483,10 @@ impl JavaRuntimeManager {
             }
         }
 
-        let mut combined =
-            JavaRuntimeError::new(messages::err_all_providers_failed(major_version, &error_summaries));
+        let mut combined = JavaRuntimeError::new(messages::err_all_providers_failed(
+            major_version,
+            &error_summaries,
+        ));
         if let Some(last) = last_err {
             combined.provider_id = last.provider_id;
             combined.stage = last.stage;
@@ -498,7 +503,10 @@ impl JavaRuntimeManager {
     /// 2. 目标目录必须严格位于 `managed_install_dir` 内部（规范化前缀检查）；
     /// 3. 目标目录内必须存在 `.tmcl-managed-runtime.json` 且标记 ID 一致；
     /// 4. 绝不允许删除系统安装、环境变量发现或用户手动指定的 Java。
-    pub fn uninstall_managed_runtime(&self, runtime_id_or_path: &str) -> Result<(), JavaRuntimeError> {
+    pub fn uninstall_managed_runtime(
+        &self,
+        runtime_id_or_path: &str,
+    ) -> Result<(), JavaRuntimeError> {
         let cfg = self.get_config();
         let runtimes = self.list_runtimes();
 
@@ -596,13 +604,18 @@ impl JavaRuntimeManager {
     ) -> Result<ResolvedJavaResult, JavaRuntimeError> {
         let cfg = self.get_config();
         let dry_run = req.dry_run.unwrap_or(false);
-        let matched_rule =
-            match_minecraft_version(&req.minecraft_version, req.loader.as_deref(), &cfg.version_rules);
+        let matched_rule = match_minecraft_version(
+            &req.minecraft_version,
+            req.loader.as_deref(),
+            &cfg.version_rules,
+        );
 
         // 1. 强制指定具体 java.exe 路径
         if let Some(ref forced_path) = req.forced_path {
             let entry = validate_manual_java_path(forced_path, self.target_platform)?;
-            let major = entry.major_version.unwrap_or(matched_rule.recommended_major);
+            let major = entry
+                .major_version
+                .unwrap_or(matched_rule.recommended_major);
             return Ok(ResolvedJavaResult {
                 summary: format!("使用强制指定的 Java 路径：{}", entry.path),
                 runtime: entry,
@@ -617,9 +630,12 @@ impl JavaRuntimeManager {
 
         // 2. 强制指定 Java 主版本
         if let Some(forced_major) = req.forced_major {
-            if let Some(reused) =
-                pick_best_compatible(&runtimes, forced_major, &[forced_major], self.target_platform)
-            {
+            if let Some(reused) = pick_best_compatible(
+                &runtimes,
+                forced_major,
+                &[forced_major],
+                self.target_platform,
+            ) {
                 return Ok(ResolvedJavaResult {
                     summary: format!(
                         "复用已有 Java {forced_major}（强制主版本）：{}",
@@ -658,7 +674,9 @@ impl JavaRuntimeManager {
             if let Some(ov) = cfg.instance_overrides.get(inst_id) {
                 if !ov.use_global_default {
                     if let Some(ref sel) = ov.selection {
-                        if let Some(rt) = find_valid_by_selection(sel, &runtimes, self.target_platform) {
+                        if let Some(rt) =
+                            find_valid_by_selection(sel, &runtimes, self.target_platform)
+                        {
                             let maj = rt.major_version.unwrap_or(matched_rule.recommended_major);
                             return Ok(ResolvedJavaResult {
                                 summary: format!("使用实例「{inst_id}」专属覆盖 Java：{}", rt.path),
@@ -671,9 +689,12 @@ impl JavaRuntimeManager {
                         }
                     }
                     if let Some(ov_major) = ov.forced_major {
-                        if let Some(reused) =
-                            pick_best_compatible(&runtimes, ov_major, &[ov_major], self.target_platform)
-                        {
+                        if let Some(reused) = pick_best_compatible(
+                            &runtimes,
+                            ov_major,
+                            &[ov_major],
+                            self.target_platform,
+                        ) {
                             return Ok(ResolvedJavaResult {
                                 summary: format!(
                                     "使用实例「{inst_id}」指定主版本 Java {ov_major}：{}",
@@ -738,7 +759,9 @@ impl JavaRuntimeManager {
             return Ok(ResolvedJavaResult {
                 summary: format!(
                     "复用已有兼容 Java {}（{}）：{}",
-                    reused.major_version.unwrap_or(matched_rule.recommended_major),
+                    reused
+                        .major_version
+                        .unwrap_or(matched_rule.recommended_major),
                     reused.source_detail,
                     reused.path
                 ),
@@ -855,5 +878,7 @@ fn pick_best_compatible(
 fn paths_equal(a: &str, b: &str) -> bool {
     let na = canonical_dedup_key(Path::new(a));
     let nb = canonical_dedup_key(Path::new(b));
-    na == nb || normalize_display_path(Path::new(a)).eq_ignore_ascii_case(&normalize_display_path(Path::new(b)))
+    na == nb
+        || normalize_display_path(Path::new(a))
+            .eq_ignore_ascii_case(&normalize_display_path(Path::new(b)))
 }

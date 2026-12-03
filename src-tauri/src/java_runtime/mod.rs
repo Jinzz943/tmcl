@@ -31,8 +31,8 @@ pub mod version_match;
 mod tests;
 
 pub use config::{
-    example_mirror_rules, InstanceJavaOverride, InstanceJavaOverrideStore, JavaRuntimeConfig,
-    JavaSelectionRef, MirrorConfig, MirrorMode, MirrorRule, ProviderConfig,
+    InstanceJavaOverride, InstanceJavaOverrideStore, JavaRuntimeConfig, JavaSelectionRef,
+    MirrorConfig, MirrorMode, MirrorRule, ProviderConfig, example_mirror_rules,
 };
 pub use installer::{CancelToken, ProgressCallback, RuntimeVerifier, SystemJavaVerifier};
 pub use manager::JavaRuntimeManager;
@@ -43,4 +43,4 @@ pub use types::{
     PackageFormat, PlatformTarget, ProviderDescriptor, ResolutionSource, ResolvedJavaResult,
     RuntimeKind, RuntimeOrigin, VerificationStatus, VersionMatchResult,
 };
-pub use version_match::{default_version_rules, match_minecraft_version, MinecraftJavaRule};
+pub use version_match::{MinecraftJavaRule, default_version_rules, match_minecraft_version};

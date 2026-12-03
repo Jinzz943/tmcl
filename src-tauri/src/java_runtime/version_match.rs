@@ -149,10 +149,7 @@ pub fn parse_mc_version(raw: &str) -> ParsedMcVersion {
     }
 
     // 剥离后缀（如 -pre1, -rc1, -snapshot-1）
-    let base = trimmed
-        .split(['-', ' ', '_'])
-        .next()
-        .unwrap_or(trimmed);
+    let base = trimmed.split(['-', ' ', '_']).next().unwrap_or(trimmed);
 
     if let Some(rel) = parse_release(base) {
         return ParsedMcVersion::Release(rel);
