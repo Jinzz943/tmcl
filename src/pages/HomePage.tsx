@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { getLoaderMeta, type NavRouteId } from "@/constants/launcher";
 import { cn } from "@/lib/utils";
+import type { AccountSummary } from "@/types/auth";
 import type {
   InstanceProfile,
   JavaRuntimeInfo,
@@ -45,7 +46,7 @@ interface HomePageProps {
   manifest: MinecraftVersionManifest | null;
   javaRuntimes: JavaRuntimeInfo[];
   launcherInfo: LauncherInfo | null;
-  playerName: string;
+  activeAccount: AccountSummary | null;
   isLaunching: boolean;
   onLaunch: () => void;
   onOpenCreateInstance: () => void;
@@ -59,7 +60,7 @@ export function HomePage({
   manifest,
   javaRuntimes,
   launcherInfo,
-  playerName,
+  activeAccount,
   isLaunching,
   onLaunch,
   onOpenCreateInstance,
@@ -68,6 +69,14 @@ export function HomePage({
   const loaderMeta = selectedInstance
     ? getLoaderMeta(selectedInstance.loader)
     : null;
+
+  const accountLabel = !activeAccount
+    ? "未登录账号"
+    : activeAccount.accountType === "microsoft"
+      ? `${activeAccount.username} (微软正版)`
+      : activeAccount.accountType === "authlibInjector"
+        ? `${activeAccount.username} (${activeAccount.yggdrasilServerName ?? "第三方皮肤站"})`
+        : `${activeAccount.username} (离线模式)`;
 
   const stats = [
     {
@@ -132,7 +141,7 @@ export function HomePage({
 
               <p className="max-w-xl text-sm text-muted-foreground">
                 {selectedInstance
-                  ? `Minecraft ${selectedInstance.minecraftVersion} · 分配内存 ${selectedInstance.memoryMb} MB · 当前玩家 ${playerName || "Steve"}`
+                  ? `Minecraft ${selectedInstance.minecraftVersion} · 分配内存 ${selectedInstance.memoryMb} MB · 当前玩家 ${accountLabel}`
                   : "当前尚未创建游戏实例，点击右侧按钮新建一个 Vanilla / Fabric / Forge / NeoForge 实例。"}
               </p>
             </div>
@@ -349,7 +358,7 @@ export function HomePage({
                 <div>
                   <p className="text-sm font-medium">切换玩家账号</p>
                   <p className="text-xs text-muted-foreground">
-                    当前角色：{playerName || "未设置"}
+                    当前角色：{accountLabel}
                   </p>
                 </div>
               </div>

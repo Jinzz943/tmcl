@@ -31,14 +31,13 @@ anyhow = "1"
 thiserror = "2"
 dirs = "6"
 async-trait = "0.1"
-base64 = "0.22"
-hex = "0.4"
-md5 = "0.7"
 sha1 = "0.11"
 sha2 = "0.10"
-url = "2"
-uuid = { version = "1", features = ["v4"] }
+hex = "0.4"
 zip = "8"
+url = "2"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
 
 # Authoritative Open-Source Minecraft Launcher Ecosystem Crates (GitHub / crates.io)
 # 1. LightyLauncherLib (https://github.com/Lighty-Launcher/LightyLauncherLib)

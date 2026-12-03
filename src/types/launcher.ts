@@ -16,6 +16,7 @@ export interface LauncherInfo {
   arch: string;
   dataDir: string;
   minecraftDir: string;
+  totalPlaytimeSeconds: number;
   coreCrates: CrateDependencyInfo[];
 }
 
@@ -29,6 +30,7 @@ export interface InstanceProfile {
   javaPath?: string | null;
   gameDir: string;
   createdAt: number;
+  playtimeSeconds?: number;
 }
 
 export interface CreateInstanceRequest {

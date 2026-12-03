@@ -3,279 +3,272 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine as _;
-use serde::{Deserialize, Serialize};
-use serde_json::json;
+use base64::Engine;
+use serde::Deserialize;
 
-use crate::auth::{
-    format_hyphenated_uuid, unix_now_secs, AccountKind, AccountProfile, AuthError, CapeInfo,
-    SkinInfo, DEFAULT_MS_CLIENT_ID,
-};
+use crate::auth::types::{normalize_uuid, now_unix_secs, MicrosoftLoginStage};
 
-const MS_DEVICE_CODE_URL: &str =
-    "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode";
-const MS_TOKEN_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
-const MS_SCOPE: &str = "XboxLive.signin offline_access";
-
-const XBL_AUTH_URL: &str = "https://user.auth.xboxlive.com/user/authenticate";
-const XSTS_AUTH_URL: &str = "https://xsts.auth.xboxlive.com/xsts/authorize";
-const MC_LOGIN_WITH_XBOX_URL: &str =
+pub const DEFAULT_MS_OAUTH_BASE: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0";
+pub const DEFAULT_XBL_AUTH_URL: &str = "https://user.auth.xboxlive.com/user/authenticate";
+pub const DEFAULT_XSTS_AUTH_URL: &str = "https://xsts.auth.xboxlive.com/xsts/authorize";
+pub const DEFAULT_MC_LOGIN_URL: &str =
     "https://api.minecraftservices.com/authentication/login_with_xbox";
-const MC_ENTITLEMENTS_URL: &str = "https://api.minecraftservices.com/entitlements/mcstore";
-const MC_PROFILE_URL: &str = "https://api.minecraftservices.com/minecraft/profile";
+pub const DEFAULT_MC_PROFILE_URL: &str = "https://api.minecraftservices.com/minecraft/profile";
 
-/// Returned to the UI after initiating Step 1a (Device Code request).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeviceCodeSession {
+/// 可配置的 Microsoft / Xbox Live / Minecraft 认证端点集合（默认指向官方地址，单元测试可注入本地 Mock 服务）。
+#[derive(Debug, Clone)]
+pub struct MicrosoftEndpoints {
+    pub oauth_base: String,
+    pub xbl_auth_url: String,
+    pub xsts_auth_url: String,
+    pub mc_login_url: String,
+    pub mc_profile_url: String,
+}
+
+impl Default for MicrosoftEndpoints {
+    fn default() -> Self {
+        Self {
+            oauth_base: DEFAULT_MS_OAUTH_BASE.to_string(),
+            xbl_auth_url: DEFAULT_XBL_AUTH_URL.to_string(),
+            xsts_auth_url: DEFAULT_XSTS_AUTH_URL.to_string(),
+            mc_login_url: DEFAULT_MC_LOGIN_URL.to_string(),
+            mc_profile_url: DEFAULT_MC_PROFILE_URL.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DeviceCodeGrant {
     pub device_code: String,
     pub user_code: String,
     pub verification_uri: String,
     pub expires_in: u64,
     pub interval: u64,
-    pub message: String,
-    pub client_id: String,
+    pub message: Option<String>,
 }
 
-/// Progress event payload emitted during the 5-step Microsoft authentication chain.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MicrosoftAuthProgressEvent {
-    pub step: u8,
-    pub total_steps: u8,
-    pub title: String,
-    pub detail: String,
-    pub status: String, // "running" | "done" | "error"
+#[derive(Debug, Clone)]
+pub struct MicrosoftAuthOutcome {
+    pub username: String,
+    pub uuid: String,
+    pub mc_access_token: String,
+    pub ms_refresh_token: Option<String>,
+    pub expires_at: u64,
+    pub xuid: Option<String>,
+    pub skin_url: Option<String>,
+    pub skin_model: Option<String>,
+    pub cape_url: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum PollTokenError {
+    Cancelled,
+    Expired,
+    Declined,
+    Failed(String),
+}
+
+impl PollTokenError {
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Cancelled => "已取消微软账号登录".to_string(),
+            Self::Expired => "设备授权码已过期，请重新发起微软登录".to_string(),
+            Self::Declined => "你已在浏览器中拒绝了授权请求".to_string(),
+            Self::Failed(msg) => msg,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
-struct DeviceCodeRawResponse {
+struct RawDeviceCodeResponse {
     device_code: String,
     user_code: String,
     verification_uri: String,
     #[serde(default = "default_expires_in")]
     expires_in: u64,
-    #[serde(default = "default_interval")]
+    #[serde(default = "default_poll_interval")]
     interval: u64,
     #[serde(default)]
-    message: String,
+    message: Option<String>,
 }
 
 fn default_expires_in() -> u64 {
     900
 }
 
-fn default_interval() -> u64 {
+fn default_poll_interval() -> u64 {
     5
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct MsTokenResponse {
+#[derive(Debug, Deserialize)]
+pub struct RawMicrosoftTokenResponse {
     pub access_token: String,
     #[serde(default)]
     pub refresh_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct MsOAuthErrorResponse {
+struct RawOAuthErrorResponse {
     error: String,
     #[serde(default)]
     error_description: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct XblAuthResult {
-    pub token: String,
-    pub uhs: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct XstsAuthResult {
-    pub token: String,
-    pub uhs: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct MinecraftTokenResult {
-    pub access_token: String,
-    pub expires_in: u64,
-    pub xuid: Option<String>,
-}
-
 #[derive(Debug, Deserialize)]
-struct XboxAuthRawResponse {
+struct XboxAuthResponse {
     #[serde(rename = "Token")]
     token: String,
     #[serde(rename = "DisplayClaims")]
-    display_claims: XboxDisplayClaims,
-}
-
-#[derive(Debug, Deserialize)]
-struct XboxDisplayClaims {
-    xui: Vec<XboxXuiClaim>,
-}
-
-#[derive(Debug, Deserialize)]
-struct XboxXuiClaim {
-    uhs: String,
+    display_claims: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize)]
 struct XstsErrorResponse {
     #[serde(rename = "XErr")]
-    xerr: Option<u64>,
+    x_err: Option<u64>,
     #[serde(rename = "Message")]
     message: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct McLoginRawResponse {
+struct MinecraftLoginResponse {
     access_token: String,
-    #[serde(default = "default_mc_expires")]
-    expires_in: u64,
-}
-
-fn default_mc_expires() -> u64 {
-    86400
-}
-
-#[derive(Debug, Deserialize)]
-struct EntitlementsRawResponse {
     #[serde(default)]
-    items: Vec<EntitlementItem>,
+    expires_in: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
-struct EntitlementItem {
-    name: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct McProfileRawResponse {
+struct MinecraftProfileResponse {
     id: String,
     name: String,
     #[serde(default)]
-    skins: Vec<McProfileSkinRaw>,
+    skins: Vec<MinecraftSkinEntry>,
     #[serde(default)]
-    capes: Vec<McProfileCapeRaw>,
+    capes: Vec<MinecraftCapeEntry>,
 }
 
 #[derive(Debug, Deserialize)]
-struct McProfileSkinRaw {
-    id: Option<String>,
-    state: Option<String>,
+struct MinecraftSkinEntry {
+    #[serde(default)]
+    state: String,
     url: String,
-    #[serde(default = "default_skin_variant")]
+    #[serde(default)]
     variant: String,
 }
 
-fn default_skin_variant() -> String {
-    "CLASSIC".to_string()
-}
-
 #[derive(Debug, Deserialize)]
-struct McProfileCapeRaw {
-    id: Option<String>,
-    state: Option<String>,
+struct MinecraftCapeEntry {
+    #[serde(default)]
+    state: String,
     url: String,
-    alias: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct JwtPayloadClaims {
+struct JwtHeader {
+    alg: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct MinecraftJwtClaims {
+    #[serde(default)]
     xuid: Option<String>,
+    #[serde(default)]
     xid: Option<String>,
 }
 
-pub fn resolve_client_id(override_id: Option<&str>, stored_id: Option<&str>) -> String {
-    override_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| stored_id.map(str::trim).filter(|s| !s.is_empty()))
-        .map(ToOwned::to_owned)
-        .or_else(|| {
-            std::env::var("TMCL_MS_CLIENT_ID")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or_else(|| DEFAULT_MS_CLIENT_ID.to_string())
+pub fn validate_client_id(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(
+            "尚未配置 Microsoft Azure App Client ID，请先在微软登录卡片中填写并保存你的 Client ID"
+                .to_string(),
+        );
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err("Azure App Client ID 不能包含空格或换行符".to_string());
+    }
+    Ok(trimmed.to_string())
 }
 
-/// Step 1a: Request a Microsoft OAuth 2.0 Device Code so the user can authorize in an external browser.
-pub async fn start_device_code_flow(
+/// 第 1 步：请求 Microsoft OAuth 2.0 Device Code。
+pub async fn request_device_code(
     client: &reqwest::Client,
+    endpoints: &MicrosoftEndpoints,
     client_id: &str,
-) -> Result<DeviceCodeSession, AuthError> {
+) -> Result<DeviceCodeGrant, String> {
+    let url = format!("{}/devicecode", endpoints.oauth_base.trim_end_matches('/'));
     let resp = client
-        .post(MS_DEVICE_CODE_URL)
-        .form(&[("client_id", client_id), ("scope", MS_SCOPE)])
+        .post(&url)
+        .form(&[
+            ("client_id", client_id),
+            ("scope", "XboxLive.signin offline_access"),
+        ])
         .send()
         .await
-        .map_err(|e| AuthError::Network(format!("请求 Microsoft Device Code 失败: {e}")))?;
+        .map_err(|e| format!("无法连接 Microsoft 认证服务器：{e}"))?;
 
-    let status = resp.status();
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| AuthError::Network(format!("读取 Device Code 响应失败: {e}")))?;
-
-    if !status.is_success() {
-        if let Ok(err) = serde_json::from_str::<MsOAuthErrorResponse>(&body) {
-            return Err(AuthError::MicrosoftOAuth(format!(
-                "{}: {}",
-                err.error,
-                err.error_description.unwrap_or_default()
-            )));
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if let Ok(oauth_err) = serde_json::from_str::<RawOAuthErrorResponse>(&body) {
+            let desc = oauth_err.error_description.unwrap_or(oauth_err.error);
+            return Err(format!("获取微软设备码失败（HTTP {status}）：{desc}"));
         }
-        return Err(AuthError::MicrosoftOAuth(format!("HTTP {status}: {body}")));
+        return Err(format!("获取微软设备码失败（HTTP {status}）：{body}"));
     }
 
-    let raw: DeviceCodeRawResponse = serde_json::from_str(&body)
-        .map_err(|e| AuthError::MicrosoftOAuth(format!("解析 Device Code JSON 失败: {e}")))?;
+    let raw: RawDeviceCodeResponse = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析微软设备码响应失败：{e}"))?;
 
-    Ok(DeviceCodeSession {
+    Ok(DeviceCodeGrant {
         device_code: raw.device_code,
         user_code: raw.user_code,
         verification_uri: raw.verification_uri,
-        expires_in: raw.expires_in,
+        expires_in: raw.expires_in.max(60),
         interval: raw.interval.max(1),
         message: raw.message,
-        client_id: client_id.to_string(),
     })
 }
 
-/// Step 1b: Poll Microsoft OAuth 2.0 Token endpoint until the user finishes browser authorization.
+/// 第 2 步：轮询等待用户在浏览器中完成设备码授权（支持 `slow_down` 与实时取消）。
 pub async fn poll_device_code_token(
     client: &reqwest::Client,
+    endpoints: &MicrosoftEndpoints,
     client_id: &str,
     device_code: &str,
-    interval_secs: u64,
+    initial_interval_secs: u64,
     expires_in_secs: u64,
-    cancel_flag: &Arc<AtomicBool>,
-) -> Result<MsTokenResponse, AuthError> {
-    let deadline = Instant::now() + Duration::from_secs(expires_in_secs.max(60));
-    let mut poll_interval = Duration::from_secs(interval_secs.max(2));
+    cancel_flag: Arc<AtomicBool>,
+) -> Result<RawMicrosoftTokenResponse, PollTokenError> {
+    let url = format!("{}/token", endpoints.oauth_base.trim_end_matches('/'));
+    let deadline = Instant::now() + Duration::from_secs(expires_in_secs);
+    let mut poll_interval = Duration::from_secs(initial_interval_secs.max(1));
 
     loop {
         if cancel_flag.load(Ordering::Relaxed) {
-            return Err(AuthError::Cancelled);
+            return Err(PollTokenError::Cancelled);
         }
         if Instant::now() >= deadline {
-            return Err(AuthError::DeviceCodeExpired);
+            return Err(PollTokenError::Expired);
         }
 
-        // Sleep in small slices so user cancellation reacts promptly.
+        // 以 200ms 步进休眠，确保用户点击取消后可立即中止轮询。
         let sleep_until = Instant::now() + poll_interval;
         while Instant::now() < sleep_until {
             if cancel_flag.load(Ordering::Relaxed) {
-                return Err(AuthError::Cancelled);
+                return Err(PollTokenError::Cancelled);
             }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            if Instant::now() >= deadline {
+                return Err(PollTokenError::Expired);
+            }
+            let remaining = sleep_until.saturating_duration_since(Instant::now());
+            tokio::time::sleep(remaining.min(Duration::from_millis(200))).await;
         }
 
         let resp = client
-            .post(MS_TOKEN_URL)
+            .post(&url)
             .form(&[
                 ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                 ("client_id", client_id),
@@ -283,506 +276,311 @@ pub async fn poll_device_code_token(
             ])
             .send()
             .await
-            .map_err(|e| AuthError::Network(format!("轮询 Microsoft Token 失败: {e}")))?;
+            .map_err(|e| PollTokenError::Failed(format!("轮询微软授权状态时网络异常：{e}")))?;
 
-        let status = resp.status();
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| AuthError::Network(format!("读取 Microsoft Token 响应失败: {e}")))?;
-
-        if status.is_success() {
-            return serde_json::from_str::<MsTokenResponse>(&body).map_err(|e| {
-                AuthError::MicrosoftOAuth(format!("解析 Microsoft Token 响应失败: {e}"))
-            });
+        if resp.status().is_success() {
+            let token: RawMicrosoftTokenResponse = resp
+                .json()
+                .await
+                .map_err(|e| PollTokenError::Failed(format!("解析微软令牌失败：{e}")))?;
+            return Ok(token);
         }
 
-        if let Ok(oauth_err) = serde_json::from_str::<MsOAuthErrorResponse>(&body) {
-            match oauth_err.error.as_str() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if let Ok(err) = serde_json::from_str::<RawOAuthErrorResponse>(&body) {
+            match err.error.as_str() {
                 "authorization_pending" => continue,
                 "slow_down" => {
+                    // RFC 8628 Section 3.5: 收到 slow_down 后将轮询间隔增加 5 秒。
                     poll_interval += Duration::from_secs(5);
                     continue;
                 }
-                "expired_token" => return Err(AuthError::DeviceCodeExpired),
-                "authorization_declined" => {
-                    return Err(AuthError::MicrosoftOAuth("用户拒绝了授权请求".to_string()));
-                }
-                _ => {
-                    return Err(AuthError::MicrosoftOAuth(format!(
-                        "{}: {}",
-                        oauth_err.error,
-                        oauth_err.error_description.unwrap_or_default()
+                "authorization_declined" => return Err(PollTokenError::Declined),
+                "expired_token" => return Err(PollTokenError::Expired),
+                other => {
+                    let detail = err.error_description.unwrap_or_else(|| other.to_string());
+                    return Err(PollTokenError::Failed(format!(
+                        "微软 OAuth 授权失败（{other}）：{detail}"
                     )));
                 }
             }
         }
 
-        return Err(AuthError::MicrosoftOAuth(format!("HTTP {status}: {body}")));
+        return Err(PollTokenError::Failed(format!(
+            "微软令牌端点返回异常（HTTP {status}）：{body}"
+        )));
     }
 }
 
-/// Refreshes an expired Microsoft OAuth 2.0 access token via `refresh_token`.
-pub async fn refresh_microsoft_token(
+/// 使用已保存的 Microsoft `refresh_token` 静默换取新的 Minecraft 令牌与最新角色档案。
+pub async fn refresh_microsoft_session<F>(
     client: &reqwest::Client,
+    endpoints: &MicrosoftEndpoints,
     client_id: &str,
     refresh_token: &str,
-) -> Result<MsTokenResponse, AuthError> {
+    on_stage: F,
+) -> Result<MicrosoftAuthOutcome, String>
+where
+    F: Fn(MicrosoftLoginStage, &str),
+{
+    let url = format!("{}/token", endpoints.oauth_base.trim_end_matches('/'));
     let resp = client
-        .post(MS_TOKEN_URL)
+        .post(&url)
         .form(&[
             ("grant_type", "refresh_token"),
             ("client_id", client_id),
             ("refresh_token", refresh_token),
-            ("scope", MS_SCOPE),
+            ("scope", "XboxLive.signin offline_access"),
         ])
         .send()
         .await
-        .map_err(|e| AuthError::Network(format!("刷新 Microsoft Token 失败: {e}")))?;
+        .map_err(|e| format!("刷新微软令牌时网络异常：{e}"))?;
 
-    let status = resp.status();
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| AuthError::Network(format!("读取刷新 Token 响应失败: {e}")))?;
-
-    if !status.is_success() {
-        return Err(AuthError::MicrosoftOAuth(format!(
-            "刷新 Microsoft 令牌失败 (HTTP {status}): {body}"
-        )));
-    }
-
-    serde_json::from_str::<MsTokenResponse>(&body)
-        .map_err(|e| AuthError::MicrosoftOAuth(format!("解析刷新 Token 响应失败: {e}")))
-}
-
-/// Step 2: Authenticate with Xbox Live (XBL) using the Microsoft Access Token to get XBL Token + UHS.
-pub async fn authenticate_xbl(
-    client: &reqwest::Client,
-    ms_access_token: &str,
-) -> Result<XblAuthResult, AuthError> {
-    let payload = json!({
-        "Properties": {
-            "AuthMethod": "RPS",
-            "SiteName": "user.auth.xboxlive.com",
-            "RpsTicket": format!("d={ms_access_token}")
-        },
-        "RelyingParty": "http://auth.xboxlive.com",
-        "TokenType": "JWT"
-    });
-
-    let resp = client
-        .post(XBL_AUTH_URL)
-        .header("Accept", "application/json")
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| AuthError::Network(format!("请求 Xbox Live 验证失败: {e}")))?;
-
-    let status = resp.status();
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| AuthError::Network(format!("读取 Xbox Live 响应失败: {e}")))?;
-
-    if !status.is_success() {
-        return Err(AuthError::XboxLive(format!("HTTP {status}: {body}")));
-    }
-
-    let raw: XboxAuthRawResponse = serde_json::from_str(&body)
-        .map_err(|e| AuthError::XboxLive(format!("解析 XBL 响应失败: {e}")))?;
-
-    let uhs = raw
-        .display_claims
-        .xui
-        .into_iter()
-        .next()
-        .map(|claim| claim.uhs)
-        .filter(|u| !u.is_empty())
-        .ok_or_else(|| AuthError::XboxLive("XBL 响应缺少 UHS (User Hash)".to_string()))?;
-
-    Ok(XblAuthResult {
-        token: raw.token,
-        uhs,
-    })
-}
-
-/// Step 3: Authorize with Xbox Secure Token Service (XSTS) to obtain an XSTS Token for Minecraft Services.
-pub async fn authorize_xsts(
-    client: &reqwest::Client,
-    xbl_token: &str,
-    fallback_uhs: &str,
-) -> Result<XstsAuthResult, AuthError> {
-    let payload = json!({
-        "Properties": {
-            "SandboxId": "RETAIL",
-            "UserTokens": [xbl_token]
-        },
-        "RelyingParty": "rp://api.minecraftservices.com/",
-        "TokenType": "JWT"
-    });
-
-    let resp = client
-        .post(XSTS_AUTH_URL)
-        .header("Accept", "application/json")
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| AuthError::Network(format!("请求 XSTS 授权失败: {e}")))?;
-
-    let status = resp.status();
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| AuthError::Network(format!("读取 XSTS 响应失败: {e}")))?;
-
-    if !status.is_success() {
-        if let Ok(err) = serde_json::from_str::<XstsErrorResponse>(&body) {
-            if let Some(code) = err.xerr {
-                return Err(AuthError::Xsts(describe_xsts_error(
-                    code,
-                    err.message.as_deref(),
-                )));
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if let Ok(err) = serde_json::from_str::<RawOAuthErrorResponse>(&body) {
+            if err.error == "invalid_grant" {
+                return Err("微软刷新令牌已过期或已撤销，请重新执行微软登录".to_string());
             }
+            let detail = err.error_description.unwrap_or(err.error);
+            return Err(format!("刷新微软令牌失败（HTTP {status}）：{detail}"));
         }
-        return Err(AuthError::Xsts(format!("HTTP {status}: {body}")));
+        return Err(format!("刷新微软令牌失败（HTTP {status}）：{body}"));
     }
 
-    let raw: XboxAuthRawResponse = serde_json::from_str(&body)
-        .map_err(|e| AuthError::Xsts(format!("解析 XSTS 响应失败: {e}")))?;
-
-    let uhs = raw
-        .display_claims
-        .xui
-        .into_iter()
-        .next()
-        .map(|claim| claim.uhs)
-        .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| fallback_uhs.to_string());
-
-    Ok(XstsAuthResult {
-        token: raw.token,
-        uhs,
-    })
-}
-
-/// Step 4: Exchange UHS + XSTS Token with Mojang (`login_with_xbox`) for a Minecraft Access Token.
-pub async fn login_minecraft_with_xbox(
-    client: &reqwest::Client,
-    uhs: &str,
-    xsts_token: &str,
-) -> Result<MinecraftTokenResult, AuthError> {
-    let payload = json!({
-        "identityToken": format!("XBL3.0 x={uhs};{xsts_token}")
-    });
-
-    let resp = client
-        .post(MC_LOGIN_WITH_XBOX_URL)
-        .header("Accept", "application/json")
-        .json(&payload)
-        .send()
+    let mut ms_token: RawMicrosoftTokenResponse = resp
+        .json()
         .await
-        .map_err(|e| AuthError::Network(format!("请求 Mojang Minecraft 登录接口失败: {e}")))?;
+        .map_err(|e| format!("解析微软刷新令牌响应失败：{e}"))?;
 
-    let status = resp.status();
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| AuthError::Network(format!("读取 Mojang 登录响应失败: {e}")))?;
-
-    if !status.is_success() {
-        return Err(AuthError::MinecraftAuth(format!("HTTP {status}: {body}")));
-    }
-
-    let raw: McLoginRawResponse = serde_json::from_str(&body)
-        .map_err(|e| AuthError::MinecraftAuth(format!("解析 Mojang 令牌响应失败: {e}")))?;
-
-    let xuid = extract_xuid_from_jwt(&raw.access_token);
-
-    Ok(MinecraftTokenResult {
-        access_token: raw.access_token,
-        expires_in: raw.expires_in,
-        xuid,
-    })
-}
-
-/// Step 5a: Verify Minecraft game ownership via `/entitlements/mcstore`.
-pub async fn check_entitlements(
-    client: &reqwest::Client,
-    mc_access_token: &str,
-) -> Result<Vec<String>, AuthError> {
-    let resp = client
-        .get(MC_ENTITLEMENTS_URL)
-        .bearer_auth(mc_access_token)
-        .header("Accept", "application/json")
-        .send()
-        .await
-        .map_err(|e| AuthError::Network(format!("检查正版授权 (Entitlements) 失败: {e}")))?;
-
-    let status = resp.status();
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| AuthError::Network(format!("读取 Entitlements 响应失败: {e}")))?;
-
-    if !status.is_success() {
-        return Err(AuthError::ProfileFetch(format!(
-            "检查正版授权失败 (HTTP {status}): {body}"
-        )));
-    }
-
-    let raw: EntitlementsRawResponse = serde_json::from_str(&body)
-        .map_err(|e| AuthError::ProfileFetch(format!("解析 Entitlements JSON 失败: {e}")))?;
-
-    let owned_items: Vec<String> = raw.items.into_iter().map(|i| i.name).collect();
-    let has_minecraft = owned_items
-        .iter()
-        .any(|name| matches!(name.as_str(), "product_minecraft" | "game_minecraft"));
-
-    if !has_minecraft {
-        return Err(AuthError::NoMinecraftEntitlement);
-    }
-
-    Ok(owned_items)
-}
-
-/// Step 5b: Fetch Minecraft player profile (UUID, username, active skin & cape).
-pub async fn fetch_minecraft_profile(
-    client: &reqwest::Client,
-    mc_access_token: &str,
-) -> Result<(String, String, Option<SkinInfo>, Option<CapeInfo>), AuthError> {
-    let resp = client
-        .get(MC_PROFILE_URL)
-        .bearer_auth(mc_access_token)
-        .header("Accept", "application/json")
-        .send()
-        .await
-        .map_err(|e| AuthError::Network(format!("拉取 Minecraft 玩家 Profile 失败: {e}")))?;
-
-    let status = resp.status();
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| AuthError::Network(format!("读取 Minecraft Profile 响应失败: {e}")))?;
-
-    if status.as_u16() == 404 {
-        return Err(AuthError::NoMinecraftEntitlement);
-    }
-
-    if !status.is_success() {
-        return Err(AuthError::ProfileFetch(format!("HTTP {status}: {body}")));
-    }
-
-    let raw: McProfileRawResponse = serde_json::from_str(&body)
-        .map_err(|e| AuthError::ProfileFetch(format!("解析 Minecraft Profile JSON 失败: {e}")))?;
-
-    let uuid = format_hyphenated_uuid(&raw.id)?;
-
-    let active_skin = raw
-        .skins
-        .iter()
-        .find(|s| s.state.as_deref() == Some("ACTIVE"))
-        .or_else(|| raw.skins.first())
-        .map(|s| SkinInfo {
-            id: s.id.clone(),
-            url: s.url.clone(),
-            variant: s.variant.clone(),
-            state: s.state.clone(),
-        });
-
-    let active_cape = raw
-        .capes
-        .iter()
-        .find(|c| c.state.as_deref() == Some("ACTIVE"))
-        .or_else(|| raw.capes.first())
-        .map(|c| CapeInfo {
-            id: c.id.clone(),
-            url: c.url.clone(),
-            alias: c.alias.clone(),
-        });
-
-    Ok((uuid, raw.name, active_skin, active_cape))
-}
-
-/// Executes Steps 2 -> 3 -> 4 -> 5 starting from an already-acquired Microsoft OAuth Access Token.
-pub async fn complete_chain_from_ms_token<F>(
-    client: &reqwest::Client,
-    client_id: &str,
-    ms_token: MsTokenResponse,
-    existing_account_id: Option<String>,
-    mut on_progress: F,
-) -> Result<AccountProfile, AuthError>
-where
-    F: FnMut(MicrosoftAuthProgressEvent),
-{
-    // Step 2: Xbox Live (XBL)
-    on_progress(MicrosoftAuthProgressEvent {
-        step: 2,
-        total_steps: 5,
-        title: "Xbox Live (XBL) 验证".to_string(),
-        detail: "正在使用 Microsoft Access Token 换取 XBL Token 与 UHS...".to_string(),
-        status: "running".to_string(),
-    });
-    let xbl = authenticate_xbl(client, &ms_token.access_token).await?;
-    on_progress(MicrosoftAuthProgressEvent {
-        step: 2,
-        total_steps: 5,
-        title: "Xbox Live (XBL) 验证".to_string(),
-        detail: "已获得 XBL Token 与 UHS".to_string(),
-        status: "done".to_string(),
-    });
-
-    // Step 3: XSTS
-    on_progress(MicrosoftAuthProgressEvent {
-        step: 3,
-        total_steps: 5,
-        title: "XSTS 安全令牌授权".to_string(),
-        detail: "正在请求 Xbox Secure Token Service (XSTS)...".to_string(),
-        status: "running".to_string(),
-    });
-    let xsts = authorize_xsts(client, &xbl.token, &xbl.uhs).await?;
-    on_progress(MicrosoftAuthProgressEvent {
-        step: 3,
-        total_steps: 5,
-        title: "XSTS 安全令牌授权".to_string(),
-        detail: "已获取 Minecraft 服务专属 XSTS Token".to_string(),
-        status: "done".to_string(),
-    });
-
-    // Step 4: Mojang Minecraft Access Token
-    on_progress(MicrosoftAuthProgressEvent {
-        step: 4,
-        total_steps: 5,
-        title: "换取 Minecraft Access Token".to_string(),
-        detail: "正在调用 Mojang login_with_xbox 接口...".to_string(),
-        status: "running".to_string(),
-    });
-    let mc_token = login_minecraft_with_xbox(client, &xsts.uhs, &xsts.token).await?;
-    on_progress(MicrosoftAuthProgressEvent {
-        step: 4,
-        total_steps: 5,
-        title: "换取 Minecraft Access Token".to_string(),
-        detail: "已换取合法的 Minecraft Access Token".to_string(),
-        status: "done".to_string(),
-    });
-
-    // Step 5: Entitlements & Profile
-    on_progress(MicrosoftAuthProgressEvent {
-        step: 5,
-        total_steps: 5,
-        title: "验证正版授权与拉取玩家档案".to_string(),
-        detail: "正在检查 Entitlements 并拉取玩家 UUID 与皮肤信息...".to_string(),
-        status: "running".to_string(),
-    });
-    let _entitlements = check_entitlements(client, &mc_token.access_token).await?;
-    let (uuid, username, skin, cape) =
-        fetch_minecraft_profile(client, &mc_token.access_token).await?;
-    on_progress(MicrosoftAuthProgressEvent {
-        step: 5,
-        total_steps: 5,
-        title: "验证正版授权与拉取玩家档案".to_string(),
-        detail: format!("认证完成：{username} ({uuid})"),
-        status: "done".to_string(),
-    });
-
-    let now = unix_now_secs();
-    Ok(AccountProfile {
-        id: existing_account_id
-            .unwrap_or_else(|| format!("msa-{}", uuid.replace('-', ""))),
-        kind: AccountKind::Microsoft,
-        username,
-        uuid,
-        access_token: mc_token.access_token,
-        xuid: mc_token.xuid,
-        refresh_token: ms_token.refresh_token,
-        client_token: None,
-        client_id: Some(client_id.to_string()),
-        api_url: None,
-        server_name: None,
-        prefetched_meta_b64: None,
-        skin,
-        cape,
-        has_game_ownership: true,
-        expires_at: Some(now.saturating_add(mc_token.expires_in)),
-        created_at: now,
-        last_used_at: now,
-    })
-}
-
-/// Refreshes a Microsoft account using its persisted `refresh_token`, re-running Steps 2–5.
-pub async fn refresh_microsoft_account(
-    client: &reqwest::Client,
-    account: &AccountProfile,
-) -> Result<AccountProfile, AuthError> {
-    let refresh_token = account
-        .refresh_token
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .ok_or(AuthError::TokenExpired)?;
-
-    let client_id = resolve_client_id(account.client_id.as_deref(), None);
-    let mut ms_token = refresh_microsoft_token(client, &client_id, refresh_token).await?;
     if ms_token.refresh_token.is_none() {
         ms_token.refresh_token = Some(refresh_token.to_string());
     }
 
-    let mut refreshed = complete_chain_from_ms_token(
-        client,
-        &client_id,
-        ms_token,
-        Some(account.id.clone()),
-        |_| {},
-    )
-    .await?;
-    refreshed.created_at = account.created_at;
-    Ok(refreshed)
+    exchange_microsoft_token_to_minecraft(client, endpoints, ms_token, on_stage).await
 }
 
-fn describe_xsts_error(code: u64, raw_msg: Option<&str>) -> String {
-    match code {
-        2148916233 => {
-            "该微软账号尚未创建 Xbox 资料，请先登录 xbox.com 创建 Xbox 玩家代号（Gamertag）"
-                .to_string()
-        }
-        2148916235 => "当前账号所在国家/地区暂不支持 Xbox Live 服务".to_string(),
-        2148916236 | 2148916237 => {
-            "该账号需要在 Xbox 官网完成成人年龄验证后才能继续登录".to_string()
-        }
-        2148916238 => {
-            "该账号属于未成年人账号，必须由监护人将其加入微软家庭组并允许 Xbox 登录".to_string()
-        }
-        other => format!(
-            "XErr {other}: {}",
-            raw_msg.unwrap_or("未知 Xbox XSTS 授权错误")
-        ),
-    }
-}
+/// 第 3~6 步：将 Microsoft Access Token 依次换取 XBL -> XSTS -> Minecraft Token -> Minecraft Profile。
+pub async fn exchange_microsoft_token_to_minecraft<F>(
+    client: &reqwest::Client,
+    endpoints: &MicrosoftEndpoints,
+    ms_token: RawMicrosoftTokenResponse,
+    on_stage: F,
+) -> Result<MicrosoftAuthOutcome, String>
+where
+    F: Fn(MicrosoftLoginStage, &str),
+{
+    // 3. Xbox Live
+    on_stage(
+        MicrosoftLoginStage::ExchangingXbox,
+        "正在验证 Xbox Live 身份...",
+    );
+    let xbl_resp = client
+        .post(&endpoints.xbl_auth_url)
+        .header("Accept", "application/json")
+        .json(&serde_json::json!({
+            "Properties": {
+                "AuthMethod": "RPS",
+                "SiteName": "user.auth.xboxlive.com",
+                "RpsTicket": format!("d={}", ms_token.access_token)
+            },
+            "RelyingParty": "http://auth.xboxlive.com",
+            "TokenType": "JWT"
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("请求 Xbox Live 认证失败：{e}"))?;
 
-fn extract_xuid_from_jwt(jwt: &str) -> Option<String> {
-    let payload_b64 = jwt.split('.').nth(1)?;
-    let bytes = URL_SAFE_NO_PAD.decode(payload_b64).ok()?;
-    let claims: JwtPayloadClaims = serde_json::from_slice(&bytes).ok()?;
-    claims.xuid.or(claims.xid)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn xsts_known_error_codes_are_mapped() {
-        assert!(describe_xsts_error(2148916233, None).contains("Xbox"));
-        assert!(describe_xsts_error(2148916238, None).contains("家庭组"));
+    if !xbl_resp.status().is_success() {
+        let status = xbl_resp.status();
+        let body = xbl_resp.text().await.unwrap_or_default();
+        return Err(format!("Xbox Live 认证失败（HTTP {status}）：{body}"));
     }
 
-    #[test]
-    fn jwt_xuid_extraction_works() {
-        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256"}"#);
-        let payload = URL_SAFE_NO_PAD.encode(r#"{"xuid":"2535412345678901"}"#);
-        let fake_jwt = format!("{header}.{payload}.sig");
-        assert_eq!(
-            extract_xuid_from_jwt(&fake_jwt).as_deref(),
-            Some("2535412345678901")
+    let xbl: XboxAuthResponse = xbl_resp
+        .json()
+        .await
+        .map_err(|e| format!("解析 Xbox Live 响应失败：{e}"))?;
+
+    // 4. XSTS
+    on_stage(MicrosoftLoginStage::ExchangingXsts, "正在获取 XSTS 安全令牌...");
+    let xsts_resp = client
+        .post(&endpoints.xsts_auth_url)
+        .header("Accept", "application/json")
+        .json(&serde_json::json!({
+            "Properties": {
+                "SandboxId": "RETAIL",
+                "UserTokens": [xbl.token]
+            },
+            "RelyingParty": "rp://api.minecraftservices.com/",
+            "TokenType": "JWT"
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("请求 XSTS 授权失败：{e}"))?;
+
+    if !xsts_resp.status().is_success() {
+        let status = xsts_resp.status();
+        let body = xsts_resp.text().await.unwrap_or_default();
+        return Err(format_xsts_error(status.as_u16(), &body));
+    }
+
+    let xsts: XboxAuthResponse = xsts_resp
+        .json()
+        .await
+        .map_err(|e| format!("解析 XSTS 响应失败：{e}"))?;
+
+    let uhs = xsts
+        .display_claims
+        .get("xui")
+        .and_then(|v| v.get(0))
+        .and_then(|v| v.get("uhs"))
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            xbl.display_claims
+                .get("xui")
+                .and_then(|v| v.get(0))
+                .and_then(|v| v.get("uhs"))
+                .and_then(|v| v.as_str())
+        })
+        .ok_or_else(|| "Xbox 响应缺少 UHS 用户哈希字段".to_string())?;
+
+    // 5. Minecraft Services Login
+    on_stage(
+        MicrosoftLoginStage::ExchangingMinecraft,
+        "正在登录 Minecraft 正版服务...",
+    );
+    let mc_login_resp = client
+        .post(&endpoints.mc_login_url)
+        .header("Accept", "application/json")
+        .json(&serde_json::json!({
+            "identityToken": format!("XBL3.0 x={uhs};{}", xsts.token)
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("登录 Minecraft 服务失败：{e}"))?;
+
+    if !mc_login_resp.status().is_success() {
+        let status = mc_login_resp.status();
+        let body = mc_login_resp.text().await.unwrap_or_default();
+        return Err(format!(
+            "Minecraft 服务登录失败（HTTP {status}）：{body}"
+        ));
+    }
+
+    let mc_login: MinecraftLoginResponse = mc_login_resp
+        .json()
+        .await
+        .map_err(|e| format!("解析 Minecraft 登录令牌失败：{e}"))?;
+
+    let xuid = decode_xuid_from_jwt(&mc_login.access_token);
+    let expires_at = now_unix_secs().saturating_add(mc_login.expires_in.unwrap_or(86_400));
+
+    // 6. Minecraft Profile
+    on_stage(
+        MicrosoftLoginStage::FetchingProfile,
+        "正在拉取 Minecraft 正版档案与皮肤...",
+    );
+    let profile_resp = client
+        .get(&endpoints.mc_profile_url)
+        .bearer_auth(&mc_login.access_token)
+        .send()
+        .await
+        .map_err(|e| format!("获取 Minecraft 玩家档案失败：{e}"))?;
+
+    if profile_resp.status().as_u16() == 404 {
+        return Err(
+            "该微软账号尚未拥有 Minecraft: Java Edition，或尚未在官网创建游戏角色名".to_string(),
         );
     }
+
+    if !profile_resp.status().is_success() {
+        let status = profile_resp.status();
+        let body = profile_resp.text().await.unwrap_or_default();
+        return Err(format!(
+            "读取 Minecraft 玩家档案失败（HTTP {status}）：{body}"
+        ));
+    }
+
+    let profile: MinecraftProfileResponse = profile_resp
+        .json()
+        .await
+        .map_err(|e| format!("解析 Minecraft 玩家档案失败：{e}"))?;
+
+    let uuid = normalize_uuid(&profile.id)?;
+    let active_skin = profile
+        .skins
+        .iter()
+        .find(|s| s.state.eq_ignore_ascii_case("ACTIVE"))
+        .or_else(|| profile.skins.first());
+    let skin_url = active_skin.map(|s| s.url.clone());
+    let skin_model = active_skin.map(|s| {
+        if s.variant.eq_ignore_ascii_case("SLIM") {
+            "slim".to_string()
+        } else {
+            "classic".to_string()
+        }
+    });
+    let cape_url = profile
+        .capes
+        .iter()
+        .find(|c| c.state.eq_ignore_ascii_case("ACTIVE"))
+        .map(|c| c.url.clone());
+
+    Ok(MicrosoftAuthOutcome {
+        username: profile.name,
+        uuid,
+        mc_access_token: mc_login.access_token,
+        ms_refresh_token: ms_token.refresh_token,
+        expires_at,
+        xuid,
+        skin_url,
+        skin_model,
+        cape_url,
+    })
+}
+
+fn format_xsts_error(status: u16, body: &str) -> String {
+    if let Ok(parsed) = serde_json::from_str::<XstsErrorResponse>(body) {
+        if let Some(code) = parsed.x_err {
+            return match code {
+                2148916233 => {
+                    "该微软账号尚未创建 Xbox 玩家档案，请先前往 xbox.com 登录并创建档案后再试"
+                        .to_string()
+                }
+                2148916235 => "当前微软账号所在国家/地区暂不支持 Xbox Live 服务".to_string(),
+                2148916236 | 2148916237 => {
+                    "该微软账号需要先在 Xbox 官网完成成人身份验证后才能登录".to_string()
+                }
+                2148916238 => {
+                    "该账号为未成年人账号，需由成年人将其加入 Microsoft 家庭组并开启 Xbox 联机权限"
+                        .to_string()
+                }
+                other => {
+                    let msg = parsed.message.unwrap_or_default();
+                    format!("XSTS 授权被拒绝（XErr {other}）：{msg}")
+                }
+            };
+        }
+    }
+    format!("XSTS 授权失败（HTTP {status}）：{body}")
+}
+
+/// 从 Minecraft Access Token JWT 中解析 `xuid` / `xid` 声明。
+pub fn decode_xuid_from_jwt(token: &str) -> Option<String> {
+    let mut parts = token.split('.');
+    let header_b64 = parts.next()?;
+    let payload_b64 = parts.next()?;
+
+    let header_bytes = URL_SAFE_NO_PAD.decode(header_b64).ok()?;
+    let header: JwtHeader = serde_json::from_slice(&header_bytes).ok()?;
+    if !matches!(header.alg.as_str(), "RS256" | "HS256") {
+        return None;
+    }
+
+    let payload_bytes = URL_SAFE_NO_PAD.decode(payload_b64).ok()?;
+    let claims: MinecraftJwtClaims = serde_json::from_slice(&payload_bytes).ok()?;
+    claims.xuid.or(claims.xid)
 }

@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import AccountsView, { accountKindLabel } from "@/components/AccountsView";
 import { CreateInstanceDialog } from "@/components/instances/CreateInstanceDialog";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { NavRouteId } from "@/constants/launcher";
+import { AccountsPage } from "@/pages/AccountsPage";
 import { DownloadsPage } from "@/pages/DownloadsPage";
 import { HomePage } from "@/pages/HomePage";
 import { InstancesPage } from "@/pages/InstancesPage";
 import { ModsPage } from "@/pages/ModsPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import {
+  authAddOfflineAccount,
+  authGetSnapshot,
+  authRefreshAccount,
+  authRemoveAccount,
+  authSetActiveAccount,
+  authUpdateConfig,
+  authUpdateOfflineAccount,
   createInstance,
   deleteInstance,
   detectJavaRuntimes,
@@ -20,11 +27,11 @@ import {
   getModrinthProject,
   isTauriRuntime,
   launchInstance,
-  listAccounts,
   listInstances,
+  listenPlaytimeUpdated,
 } from "@/services/tauri";
+import type { AccountsSnapshot, AuthConfig } from "@/types/auth";
 import type {
-  AccountListResponse,
   CreateInstanceRequest,
   InstanceProfile,
   JavaRuntimeInfo,
@@ -35,6 +42,16 @@ import type {
 
 const THEME_STORAGE_KEY = "tmcl_theme";
 const MEMORY_STORAGE_KEY = "tmcl_default_memory_mb";
+
+const EMPTY_ACCOUNTS_SNAPSHOT: AccountsSnapshot = {
+  accounts: [],
+  activeAccountId: null,
+  authConfig: {
+    microsoftClientId: "",
+    authlibInjectorMirrorEnabled: false,
+  },
+  yggdrasilServers: [],
+};
 
 function loadStoredTheme(): "dark" | "light" {
   try {
@@ -68,6 +85,11 @@ export default function App() {
   const [defaultMemoryMb, setDefaultMemoryMb] =
     useState<number>(loadStoredMemory);
 
+  // Unified accounts state (backed by Rust AuthManager)
+  const [accountsSnapshot, setAccountsSnapshot] = useState<AccountsSnapshot>(
+    EMPTY_ACCOUNTS_SNAPSHOT,
+  );
+
   // Backend launcher data
   const [launcherInfo, setLauncherInfo] = useState<LauncherInfo | null>(null);
   const [instances, setInstances] = useState<InstanceProfile[]>([]);
@@ -76,14 +98,13 @@ export default function App() {
     null,
   );
   const [javaRuntimes, setJavaRuntimes] = useState<JavaRuntimeInfo[]>([]);
-  const [accountData, setAccountData] = useState<AccountListResponse | null>(
-    null,
-  );
 
   // Interactive loading states
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isLaunching, setIsLaunching] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
+  const [totalPlaytimeSeconds, setTotalPlaytimeSeconds] = useState(0);
+  const [sessionElapsedSeconds, setSessionElapsedSeconds] = useState(0);
 
   // Create instance dialog state
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
@@ -97,29 +118,23 @@ export default function App() {
   );
   const [isQueryingMod, setIsQueryingMod] = useState(false);
 
+  const activeAccount = useMemo(() => {
+    const { accounts, activeAccountId } = accountsSnapshot;
+    return (
+      accounts.find((a) => a.id === activeAccountId) ?? accounts[0] ?? null
+    );
+  }, [accountsSnapshot]);
+
   const selectedInstance = useMemo(
     () =>
       instances.find((item) => item.id === selectedId) ?? instances[0] ?? null,
     [instances, selectedId],
   );
 
-  const activeAccount = useMemo(() => {
-    const list = accountData?.accounts ?? [];
-    if (accountData?.activeAccountId) {
-      const matched = list.find(
-        (account) => account.id === accountData.activeAccountId,
-      );
-      if (matched) return matched;
-    }
-    return list[0] ?? null;
-  }, [accountData]);
-
-  const playerName = activeAccount?.username ?? "";
-
   const releaseVersions = useMemo(
     () =>
       (manifest?.versions ?? [])
-        .filter((version) => version.type === "release")
+        .filter((v) => v.type === "release")
         .slice(0, 40),
     [manifest],
   );
@@ -143,27 +158,28 @@ export default function App() {
     }
   }, [defaultMemoryMb]);
 
-  const refreshAccountsOnly = useCallback(async () => {
-    const accounts = await listAccounts();
-    setAccountData(accounts);
+  const refreshAccounts = useCallback(async () => {
+    const snapshot = await authGetSnapshot();
+    setAccountsSnapshot(snapshot);
   }, []);
 
   const refreshAll = useCallback(async (showToast = false) => {
     setIsRefreshing(true);
     try {
-      const [info, instList, javas, accounts] = await Promise.all([
+      const [info, instList, javas, accSnap] = await Promise.all([
         getLauncherInfo(),
         listInstances(),
         detectJavaRuntimes(),
-        listAccounts(),
+        authGetSnapshot(),
       ]);
       setLauncherInfo(info);
+      setTotalPlaytimeSeconds(info.totalPlaytimeSeconds ?? 0);
       setInstances(instList);
       setJavaRuntimes(javas);
-      setAccountData(accounts);
+      setAccountsSnapshot(accSnap);
       if (instList.length > 0) {
         setSelectedId((prev) =>
-          instList.some((item) => item.id === prev) ? prev : instList[0].id,
+          instList.some((i) => i.id === prev) ? prev : instList[0].id,
         );
       }
 
@@ -171,7 +187,7 @@ export default function App() {
       setManifest(verManifest);
 
       if (showToast) {
-        toast.success("已同步最新启动器状态与版本清单");
+        toast.success("已同步最新启动器状态、账号与版本清单");
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
@@ -183,6 +199,37 @@ export default function App() {
   useEffect(() => {
     void refreshAll(false);
   }, [refreshAll]);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void listenPlaytimeUpdated((nextTotal) => {
+      if (active) {
+        setTotalPlaytimeSeconds(nextTotal);
+      }
+    }).then((fn) => {
+      if (active) {
+        unlisten = fn;
+      } else {
+        fn();
+      }
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isLaunching) {
+      setSessionElapsedSeconds(0);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setSessionElapsedSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isLaunching]);
 
   async function handleCreateInstance(request: CreateInstanceRequest) {
     setIsCreating(true);
@@ -229,7 +276,7 @@ export default function App() {
     }
 
     if (!activeAccount) {
-      toast.warning("请先在账户管理中添加并选择一个账户");
+      toast.warning("请先在「账号管理」中添加或登录一个玩家账号");
       setActiveRoute("accounts");
       return;
     }
@@ -237,17 +284,22 @@ export default function App() {
     setSelectedId(target.id);
     setIsLaunching(true);
     const loadingToast = toast.loading(
-      `正在以 ${activeAccount.username}（${accountKindLabel(activeAccount.kind)}）启动「${target.name}」...`,
+      `正在校验「${activeAccount.username}」身份并启动「${target.name}」...`,
     );
 
     try {
-      const message = await launchInstance(target.id, activeAccount.id);
+      const message = await launchInstance(
+        target.id,
+        activeAccount.id,
+        activeAccount.username,
+      );
       toast.success(message, { id: loadingToast });
-      await refreshAccountsOnly();
+      void refreshAccounts();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err), {
         id: loadingToast,
       });
+      void refreshAccounts();
     } finally {
       setIsLaunching(false);
     }
@@ -271,15 +323,84 @@ export default function App() {
     setCreateDialogOpen(true);
   }
 
-  function handleAccountStatus(message: string | null) {
-    if (message) {
-      toast.success(message);
+  async function handleSelectAccount(accountId: string) {
+    try {
+      const next = await authSetActiveAccount(accountId);
+      setAccountsSnapshot(next);
+      const picked = next.accounts.find((a) => a.id === accountId);
+      if (picked) {
+        toast.success(`当前账号已切换为「${picked.username}」`);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
     }
   }
 
-  function handleAccountError(message: string | null) {
-    if (message) {
-      toast.error(message);
+  async function handleAddOfflineAccount(
+    username: string,
+    customUuid?: string | null,
+  ) {
+    try {
+      const added = await authAddOfflineAccount(username, customUuid);
+      await refreshAccounts();
+      toast.success(`已添加并切换到离线角色「${added.username}」`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+      throw err;
+    }
+  }
+
+  async function handleUpdateOfflineAccount(
+    accountId: string,
+    username: string,
+    customUuid?: string | null,
+  ) {
+    try {
+      const updated = await authUpdateOfflineAccount(
+        accountId,
+        username,
+        customUuid,
+      );
+      await refreshAccounts();
+      toast.success(`已更新离线角色「${updated.username}」`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+      throw err;
+    }
+  }
+
+  async function handleRemoveAccount(accountId: string) {
+    try {
+      const target = accountsSnapshot.accounts.find((a) => a.id === accountId);
+      const next = await authRemoveAccount(accountId);
+      setAccountsSnapshot(next);
+      toast.success(`已移除账号「${target?.username ?? accountId}」`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleRefreshSingleAccount(accountId: string) {
+    try {
+      const refreshed = await authRefreshAccount(accountId);
+      await refreshAccounts();
+      toast.success(`已刷新「${refreshed.username}」的登录令牌与皮肤`);
+    } catch (err) {
+      await refreshAccounts();
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleUpdateAuthConfig(config: AuthConfig) {
+    try {
+      const saved = await authUpdateConfig(config);
+      setAccountsSnapshot((prev) => ({
+        ...prev,
+        authConfig: saved,
+      }));
+      toast.success("已保存认证配置");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -289,10 +410,10 @@ export default function App() {
   const dialogVersions = useMemo(() => {
     if (
       createPresetVersion &&
-      !releaseVersions.some((version) => version.id === createPresetVersion)
+      !releaseVersions.some((v) => v.id === createPresetVersion)
     ) {
       const matched = manifest?.versions.find(
-        (version) => version.id === createPresetVersion,
+        (v) => v.id === createPresetVersion,
       );
       if (matched) {
         return [matched, ...releaseVersions];
@@ -312,11 +433,12 @@ export default function App() {
         onToggleTheme={() =>
           setTheme((prev) => (prev === "dark" ? "light" : "dark"))
         }
-        playerName={playerName}
+        activeAccount={activeAccount}
         instancesCount={instances.length}
         selectedInstance={selectedInstance}
         manifest={manifest}
         version={launcherInfo?.version ?? "0.1.0"}
+        totalPlaytimeSeconds={totalPlaytimeSeconds + sessionElapsedSeconds}
         isDesktopRuntime={isTauriRuntime()}
         isRefreshing={isRefreshing}
         isLaunching={isLaunching}
@@ -332,7 +454,7 @@ export default function App() {
             manifest={manifest}
             javaRuntimes={javaRuntimes}
             launcherInfo={launcherInfo}
-            playerName={playerName}
+            activeAccount={activeAccount}
             isLaunching={isLaunching}
             onLaunch={() => void handleLaunch()}
             onOpenCreateInstance={() => handleOpenCreateDialog()}
@@ -373,11 +495,18 @@ export default function App() {
         )}
 
         {activeRoute === "accounts" && (
-          <AccountsView
-            accountData={accountData}
-            onAccountsChanged={refreshAccountsOnly}
-            onStatus={handleAccountStatus}
-            onError={handleAccountError}
+          <AccountsPage
+            accounts={accountsSnapshot.accounts}
+            activeAccountId={accountsSnapshot.activeAccountId}
+            authConfig={accountsSnapshot.authConfig}
+            yggdrasilServers={accountsSnapshot.yggdrasilServers}
+            onRefreshAccounts={refreshAccounts}
+            onSelectAccount={handleSelectAccount}
+            onAddOfflineAccount={handleAddOfflineAccount}
+            onUpdateOfflineAccount={handleUpdateOfflineAccount}
+            onRemoveAccount={handleRemoveAccount}
+            onRefreshSingleAccount={handleRefreshSingleAccount}
+            onUpdateAuthConfig={handleUpdateAuthConfig}
           />
         )}
 

@@ -1,16 +1,13 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, State};
 
-use crate::auth::microsoft::{self, DeviceCodeSession, MicrosoftAuthProgressEvent};
-use crate::auth::offline;
-use crate::auth::store::prepare_launch_credentials;
-use crate::auth::yggdrasil::{
-    self, AuthlibInjectorStatus, YggdrasilLoginOutcome, YggdrasilServerInfo,
+use crate::auth::{
+    AccountSummary, AccountsSnapshot, AuthConfig, AuthlibInjectorStatus, MicrosoftDeviceCodeStart,
+    MicrosoftLoginProgressEvent, MicrosoftProgressCallback, YggdrasilLoginResult,
+    YggdrasilServerInfo,
 };
-use crate::auth::{AccountKind, AccountListResponse, AccountView};
 use crate::java_runtime::{
     example_mirror_rules, DownloadProgressEvent, InstanceJavaOverride, JavaBuildPackage,
     JavaResolveRequest, JavaRuntimeConfig, JavaRuntimeEntry, JavaSelectionRef, MirrorRule,
@@ -23,8 +20,9 @@ use crate::models::{
 };
 use crate::state::LauncherState;
 
-const MS_AUTH_PROGRESS_EVENT: &str = "auth://microsoft-progress";
 const JAVA_PROGRESS_EVENT: &str = "java-runtime-progress";
+const PLAYTIME_UPDATED_EVENT: &str = "playtime-updated";
+const AUTH_MICROSOFT_PROGRESS_EVENT: &str = "auth-microsoft-progress";
 
 #[tauri::command]
 pub fn get_launcher_info(state: State<'_, LauncherState>) -> LauncherInfo {
@@ -77,6 +75,7 @@ pub async fn create_instance(
         java_path: None,
         game_dir: game_dir.to_string_lossy().to_string(),
         created_at: now,
+        playtime_seconds: 0,
     };
 
     let mut guard = state.instances.lock().await;
@@ -301,340 +300,168 @@ pub async fn get_modrinth_project(
 }
 
 // ============================================================================
-// Authentication & Account Management Commands
+// 账号与统一登录认证 IPC 命令（离线 / 微软正版 / 第三方皮肤站）
 // ============================================================================
 
 #[tauri::command]
-pub async fn list_accounts(
+pub async fn auth_get_snapshot(state: State<'_, LauncherState>) -> Result<AccountsSnapshot, String> {
+    Ok(state.auth_manager.get_snapshot().await)
+}
+
+#[tauri::command]
+pub async fn auth_get_config(state: State<'_, LauncherState>) -> Result<AuthConfig, String> {
+    Ok(state.auth_manager.get_auth_config().await)
+}
+
+#[tauri::command]
+pub async fn auth_update_config(
     state: State<'_, LauncherState>,
-) -> Result<AccountListResponse, String> {
-    let guard = state.accounts.lock().await;
-    Ok(guard.to_list_response(&state.data_dir))
+    config: AuthConfig,
+) -> Result<AuthConfig, String> {
+    state.auth_manager.update_auth_config(config).await
 }
 
 #[tauri::command]
-pub async fn set_active_account(
-    state: State<'_, LauncherState>,
-    account_id: String,
-) -> Result<AccountView, String> {
-    let mut guard = state.accounts.lock().await;
-    let active = guard.set_active(&account_id).map_err(String::from)?;
-    guard.save(&state.data_dir).map_err(String::from)?;
-    Ok(active.to_view())
-}
-
-#[tauri::command]
-pub async fn remove_account(
-    state: State<'_, LauncherState>,
-    account_id: String,
-) -> Result<(), String> {
-    let mut guard = state.accounts.lock().await;
-    guard.remove(&account_id).map_err(String::from)?;
-    guard.save(&state.data_dir).map_err(String::from)?;
-    Ok(())
-}
-
-#[tauri::command]
-pub fn preview_offline_uuid(username: String) -> String {
-    offline::generate_offline_uuid(username.trim())
-}
-
-#[tauri::command]
-pub async fn create_offline_account(
+pub async fn auth_add_offline_account(
     state: State<'_, LauncherState>,
     username: String,
     custom_uuid: Option<String>,
-) -> Result<AccountView, String> {
-    let account =
-        offline::create_offline_account(&username, custom_uuid.as_deref()).map_err(String::from)?;
-    let mut guard = state.accounts.lock().await;
-    let saved = guard.upsert_and_activate(account);
-    guard.save(&state.data_dir).map_err(String::from)?;
-    Ok(saved.to_view())
-}
-
-#[tauri::command]
-pub async fn start_microsoft_device_login(
-    state: State<'_, LauncherState>,
-    client_id: Option<String>,
-) -> Result<DeviceCodeSession, String> {
-    let resolved_client_id = {
-        let mut guard = state.accounts.lock().await;
-        let resolved =
-            microsoft::resolve_client_id(client_id.as_deref(), guard.ms_client_id.as_deref());
-        if let Some(custom) = client_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            guard.ms_client_id = Some(custom.to_string());
-            let _ = guard.save(&state.data_dir);
-        }
-        resolved
-    };
-
-    microsoft::start_device_code_flow(&state.http_client, &resolved_client_id)
+) -> Result<AccountSummary, String> {
+    state
+        .auth_manager
+        .add_offline_account(&username, custom_uuid.as_deref())
         .await
-        .map_err(String::from)
 }
 
 #[tauri::command]
-pub async fn complete_microsoft_device_login(
-    app: AppHandle,
-    state: State<'_, LauncherState>,
-    client_id: Option<String>,
-    device_code: String,
-    interval: u64,
-    expires_in: u64,
-) -> Result<AccountView, String> {
-    let resolved_client_id = {
-        let guard = state.accounts.lock().await;
-        microsoft::resolve_client_id(client_id.as_deref(), guard.ms_client_id.as_deref())
-    };
-
-    // Cancel any previously pending device-code poll and register a new cancellation flag.
-    let cancel_flag = Arc::new(AtomicBool::new(false));
-    {
-        let mut cancel_guard = state.ms_login_cancel.lock().await;
-        if let Some(prev) = cancel_guard.replace(cancel_flag.clone()) {
-            prev.store(true, Ordering::Relaxed);
-        }
-    }
-
-    let _ = app.emit(
-        MS_AUTH_PROGRESS_EVENT,
-        &MicrosoftAuthProgressEvent {
-            step: 1,
-            total_steps: 5,
-            title: "Microsoft OAuth 2.0 授权".to_string(),
-            detail: "正在等待您在浏览器中完成设备码授权...".to_string(),
-            status: "running".to_string(),
-        },
-    );
-
-    let ms_token_result = microsoft::poll_device_code_token(
-        &state.http_client,
-        &resolved_client_id,
-        &device_code,
-        interval,
-        expires_in,
-        &cancel_flag,
-    )
-    .await;
-
-    // Clear cancellation slot once polling finishes.
-    {
-        let mut cancel_guard = state.ms_login_cancel.lock().await;
-        if cancel_guard
-            .as_ref()
-            .is_some_and(|existing| Arc::ptr_eq(existing, &cancel_flag))
-        {
-            *cancel_guard = None;
-        }
-    }
-
-    let ms_token = match ms_token_result {
-        Ok(token) => {
-            let _ = app.emit(
-                MS_AUTH_PROGRESS_EVENT,
-                &MicrosoftAuthProgressEvent {
-                    step: 1,
-                    total_steps: 5,
-                    title: "Microsoft OAuth 2.0 授权".to_string(),
-                    detail: "已获取 Microsoft Access Token 与 Refresh Token".to_string(),
-                    status: "done".to_string(),
-                },
-            );
-            token
-        }
-        Err(err) => {
-            let _ = app.emit(
-                MS_AUTH_PROGRESS_EVENT,
-                &MicrosoftAuthProgressEvent {
-                    step: 1,
-                    total_steps: 5,
-                    title: "Microsoft OAuth 2.0 授权".to_string(),
-                    detail: err.to_string(),
-                    status: "error".to_string(),
-                },
-            );
-            return Err(err.to_string());
-        }
-    };
-
-    let account = microsoft::complete_chain_from_ms_token(
-        &state.http_client,
-        &resolved_client_id,
-        ms_token,
-        None,
-        |event| {
-            let _ = app.emit(MS_AUTH_PROGRESS_EVENT, &event);
-        },
-    )
-    .await
-    .map_err(|err| {
-        let _ = app.emit(
-            MS_AUTH_PROGRESS_EVENT,
-            &MicrosoftAuthProgressEvent {
-                step: 5,
-                total_steps: 5,
-                title: "认证流程中断".to_string(),
-                detail: err.to_string(),
-                status: "error".to_string(),
-            },
-        );
-        err.to_string()
-    })?;
-
-    let mut guard = state.accounts.lock().await;
-    let saved = guard.upsert_and_activate(account);
-    guard.save(&state.data_dir).map_err(String::from)?;
-    Ok(saved.to_view())
-}
-
-#[tauri::command]
-pub async fn cancel_microsoft_device_login(state: State<'_, LauncherState>) -> Result<(), String> {
-    let mut cancel_guard = state.ms_login_cancel.lock().await;
-    if let Some(flag) = cancel_guard.take() {
-        flag.store(true, Ordering::Relaxed);
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn refresh_account(
+pub async fn auth_update_offline_account(
     state: State<'_, LauncherState>,
     account_id: String,
-) -> Result<AccountView, String> {
-    let existing = {
-        let guard = state.accounts.lock().await;
-        guard
-            .find(&account_id)
-            .cloned()
-            .ok_or_else(|| format!("账户 '{account_id}' 不存在"))?
-    };
-
-    let refreshed = match existing.kind {
-        AccountKind::Microsoft => {
-            microsoft::refresh_microsoft_account(&state.http_client, &existing)
-                .await
-                .map_err(String::from)?
-        }
-        AccountKind::AuthlibInjector => {
-            yggdrasil::refresh_yggdrasil_account(&state.http_client, &existing)
-                .await
-                .map_err(String::from)?
-        }
-        AccountKind::Offline => existing,
-    };
-
-    let mut guard = state.accounts.lock().await;
-    let saved = guard.upsert_and_activate(refreshed);
-    guard.save(&state.data_dir).map_err(String::from)?;
-    Ok(saved.to_view())
-}
-
-#[tauri::command]
-pub async fn discover_yggdrasil_server(
-    state: State<'_, LauncherState>,
-    api_url: String,
-) -> Result<YggdrasilServerInfo, String> {
-    yggdrasil::discover_yggdrasil_server(&state.http_client, &api_url)
+    username: String,
+    custom_uuid: Option<String>,
+) -> Result<AccountSummary, String> {
+    state
+        .auth_manager
+        .update_offline_account(&account_id, &username, custom_uuid.as_deref())
         .await
-        .map_err(String::from)
 }
 
 #[tauri::command]
-pub async fn login_yggdrasil_account(
+pub async fn auth_set_active_account(
     state: State<'_, LauncherState>,
-    api_url: String,
+    account_id: String,
+) -> Result<AccountsSnapshot, String> {
+    state.auth_manager.set_active_account(&account_id).await
+}
+
+#[tauri::command]
+pub async fn auth_remove_account(
+    state: State<'_, LauncherState>,
+    account_id: String,
+) -> Result<AccountsSnapshot, String> {
+    state.auth_manager.remove_account(&account_id).await
+}
+
+#[tauri::command]
+pub async fn auth_refresh_account(
+    state: State<'_, LauncherState>,
+    account_id: String,
+) -> Result<AccountSummary, String> {
+    state.auth_manager.refresh_account(&account_id).await
+}
+
+#[tauri::command]
+pub async fn auth_microsoft_start_device_code(
+    state: State<'_, LauncherState>,
+    client_id: Option<String>,
+) -> Result<MicrosoftDeviceCodeStart, String> {
+    state.auth_manager.start_microsoft_login(client_id).await
+}
+
+#[tauri::command]
+pub async fn auth_microsoft_complete_login(
+    app: AppHandle,
+    state: State<'_, LauncherState>,
+    flow_id: String,
+) -> Result<AccountSummary, String> {
+    let app_handle = app.clone();
+    let cb: MicrosoftProgressCallback = Arc::new(move |evt: MicrosoftLoginProgressEvent| {
+        let _ = app_handle.emit(AUTH_MICROSOFT_PROGRESS_EVENT, &evt);
+    });
+    state
+        .auth_manager
+        .complete_microsoft_login(&flow_id, Some(cb))
+        .await
+}
+
+#[tauri::command]
+pub async fn auth_microsoft_cancel_login(
+    state: State<'_, LauncherState>,
+    flow_id: String,
+) -> Result<bool, String> {
+    Ok(state.auth_manager.cancel_microsoft_login(&flow_id).await)
+}
+
+#[tauri::command]
+pub async fn auth_yggdrasil_probe_server(
+    state: State<'_, LauncherState>,
+    server_url: String,
+) -> Result<YggdrasilServerInfo, String> {
+    state.auth_manager.probe_yggdrasil_server(&server_url).await
+}
+
+#[tauri::command]
+pub async fn auth_yggdrasil_remove_server(
+    state: State<'_, LauncherState>,
+    api_root: String,
+) -> Result<Vec<YggdrasilServerInfo>, String> {
+    state.auth_manager.remove_yggdrasil_server(&api_root).await
+}
+
+#[tauri::command]
+pub async fn auth_yggdrasil_login(
+    state: State<'_, LauncherState>,
+    server_url: String,
     username: String,
     password: String,
-) -> Result<YggdrasilLoginOutcome, String> {
-    let server = yggdrasil::discover_yggdrasil_server(&state.http_client, &api_url)
+) -> Result<YggdrasilLoginResult, String> {
+    state
+        .auth_manager
+        .login_yggdrasil(&server_url, &username, &password)
         .await
-        .map_err(String::from)?;
-
-    let auth_result =
-        yggdrasil::authenticate_yggdrasil(&state.http_client, &server, &username, &password)
-            .await
-            .map_err(String::from)?;
-
-    match auth_result {
-        Ok(account) => {
-            let mut guard = state.accounts.lock().await;
-            let saved = guard.upsert_and_activate(account);
-            guard.save(&state.data_dir).map_err(String::from)?;
-            Ok(YggdrasilLoginOutcome::Authenticated {
-                account: saved.to_view(),
-            })
-        }
-        Err((access_token, client_token, profiles)) => Ok(YggdrasilLoginOutcome::SelectProfile {
-            api_url: server.api_url,
-            server_name: server.server_name,
-            prefetched_meta_b64: server.prefetched_meta_b64,
-            access_token,
-            client_token,
-            profiles,
-        }),
-    }
 }
 
 #[tauri::command]
-pub async fn select_yggdrasil_profile(
+pub async fn auth_yggdrasil_select_profile(
     state: State<'_, LauncherState>,
-    api_url: String,
-    server_name: String,
-    prefetched_meta_b64: String,
-    access_token: String,
-    client_token: String,
+    pending_session_id: String,
     profile_id: String,
-    profile_name: String,
-) -> Result<AccountView, String> {
-    let server = YggdrasilServerInfo {
-        api_url,
-        server_name,
-        implementation_name: None,
-        implementation_version: None,
-        homepage: None,
-        register_url: None,
-        skin_domains: Vec::new(),
-        prefetched_meta_b64,
-    };
-
-    let account = yggdrasil::select_and_bind_profile(
-        &state.http_client,
-        &server,
-        &access_token,
-        &client_token,
-        &profile_id,
-        &profile_name,
-    )
-    .await
-    .map_err(String::from)?;
-
-    let mut guard = state.accounts.lock().await;
-    let saved = guard.upsert_and_activate(account);
-    guard.save(&state.data_dir).map_err(String::from)?;
-    Ok(saved.to_view())
+) -> Result<AccountSummary, String> {
+    state
+        .auth_manager
+        .select_yggdrasil_profile(&pending_session_id, &profile_id)
+        .await
 }
 
 #[tauri::command]
-pub async fn ensure_authlib_injector(
+pub fn auth_get_injector_status(state: State<'_, LauncherState>) -> AuthlibInjectorStatus {
+    state.auth_manager.get_authlib_injector_status()
+}
+
+#[tauri::command]
+pub async fn auth_ensure_injector(
     state: State<'_, LauncherState>,
-    force_update: Option<bool>,
+    force_refresh: Option<bool>,
 ) -> Result<AuthlibInjectorStatus, String> {
-    yggdrasil::ensure_authlib_injector_jar(
-        &state.http_client,
-        &state.data_dir,
-        force_update.unwrap_or(false),
-    )
-    .await
-    .map_err(String::from)
+    state
+        .auth_manager
+        .ensure_authlib_injector(force_refresh.unwrap_or(false))
+        .await
 }
 
 #[tauri::command]
 pub async fn launch_instance(
+    app: AppHandle,
     state: State<'_, LauncherState>,
     instance_id: String,
     account_id: Option<String>,
@@ -649,37 +476,41 @@ pub async fn launch_instance(
             .ok_or_else(|| format!("Instance '{instance_id}' not found"))?
     };
 
-    // Resolve account from store; fallback to quick offline account if legacy `player_name` was passed.
-    let selected_account = {
-        let guard = state.accounts.lock().await;
-        guard.resolve_account(account_id.as_deref()).cloned()
-    };
-
-    let account = match selected_account {
-        Some(acc) => acc,
-        None => {
-            let fallback_name = player_name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "请先在「账户管理」中添加并选择一个账户再启动游戏".to_string())?;
-            offline::create_offline_account(fallback_name, None).map_err(String::from)?
+    let prepared_auth = match state
+        .auth_manager
+        .prepare_for_launch(account_id.as_deref())
+        .await
+    {
+        Ok(auth) => auth,
+        Err(err) => {
+            if let Some(name) = player_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let added = state.auth_manager.add_offline_account(name, None).await?;
+                state
+                    .auth_manager
+                    .prepare_for_launch(Some(&added.id))
+                    .await?
+            } else {
+                return Err(err);
+            }
         }
     };
 
-    let (refreshed_account, credentials) =
-        prepare_launch_credentials(&state.http_client, &state.data_dir, &account)
-            .await
-            .map_err(String::from)?;
+    let started_at = Instant::now();
+    let result = launcher::launch_authenticated_instance(&profile, &prepared_auth).await?;
 
-    // Persist refreshed token / last_used_at timestamp if the account exists in the store.
-    {
-        let mut guard = state.accounts.lock().await;
-        if guard.find(&refreshed_account.id).is_some() {
-            guard.upsert_and_activate(refreshed_account);
-            let _ = guard.save(&state.data_dir);
+    let elapsed_secs = started_at.elapsed().as_secs();
+    if elapsed_secs > 0 {
+        {
+            let mut guard = state.instances.lock().await;
+            if let Some(item) = guard.iter_mut().find(|item| item.id == instance_id) {
+                item.playtime_seconds = item.playtime_seconds.saturating_add(elapsed_secs);
+            }
+            let _ = state.save_instances_sync(&guard);
+        }
+        if let Ok(total_secs) = state.add_playtime_seconds(elapsed_secs) {
+            let _ = app.emit(PLAYTIME_UPDATED_EVENT, total_secs);
         }
     }
 
-    launcher::launch_instance_with_auth(&profile, &credentials).await
+    Ok(result)
 }

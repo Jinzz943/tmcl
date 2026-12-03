@@ -1,0 +1,39 @@
+# Lefthook v2 Git workflow configuration
+# Docs: https://lefthook.dev/configuration/
+# Local personal overrides can be placed in `lefthook-local.yml` (gitignored).
+
+pre-commit:
+  jobs:
+    - name: format
+      group:
+        parallel: true
+        jobs:
+          - name: prettier
+            glob: "*.{ts,tsx,js,jsx,mjs,cjs,css,json,md,yml,yaml}"
+            exclude:
+              - "pnpm-lock.yaml"
+            run: pnpm exec prettier --write --ignore-unknown {staged_files}
+            stage_fixed: true
+
+          - name: rustfmt
+            glob: "src-tauri/**/*.rs"
+            run: rustfmt --edition 2024 {staged_files}
+            stage_fixed: true
+
+    - name: typecheck
+      glob: "src/**/*.{ts,tsx}"
+      run: pnpm typecheck
+
+commit-msg:
+  jobs:
+    - name: commitlint
+      run: pnpm exec commitlint --edit '{1}'
+
+pre-push:
+  parallel: true
+  jobs:
+    - name: typecheck
+      run: pnpm typecheck
+
+    - name: cargo-check
+      run: cargo check --manifest-path src-tauri/Cargo.toml

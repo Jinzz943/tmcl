@@ -1,819 +1,589 @@
-use std::fs;
-use std::path::{Path, PathBuf};
-
 use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
+use base64::Engine;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
-use sha2::{Digest, Sha256};
+use url::Url;
 
-use crate::auth::{
-    format_hyphenated_uuid, strip_uuid_hyphens, unix_now_secs, AccountKind, AccountProfile,
-    AuthError, CapeInfo, SkinInfo,
-};
+use crate::auth::types::{normalize_uuid, now_unix_secs, strip_uuid_dashes, YggdrasilServerInfo};
 
-const AUTHLIB_INJECTOR_LATEST_MIRROR: &str =
-    "https://bmclapi2.bangbang93.com/mirrors/authlib-injector/artifact/latest.json";
-const AUTHLIB_INJECTOR_LATEST_OFFICIAL: &str =
-    "https://authlib-injector.yushi.moe/artifact/latest.json";
 const ALI_HEADER: &str = "x-authlib-injector-api-location";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct YggdrasilServerInfo {
-    pub api_url: String,
-    pub server_name: String,
-    pub implementation_name: Option<String>,
-    pub implementation_version: Option<String>,
-    pub homepage: Option<String>,
-    pub register_url: Option<String>,
-    pub skin_domains: Vec<String>,
-    pub prefetched_meta_b64: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct YggdrasilProfileChoice {
+#[derive(Debug, Clone)]
+pub struct YggdrasilProfile {
     pub id: String,
-    pub uuid: String,
     pub name: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "camelCase")]
-pub enum YggdrasilLoginOutcome {
-    Authenticated {
-        account: crate::auth::AccountView,
-    },
-    SelectProfile {
-        api_url: String,
-        server_name: String,
-        prefetched_meta_b64: String,
-        access_token: String,
-        client_token: String,
-        profiles: Vec<YggdrasilProfileChoice>,
-    },
+#[derive(Debug, Clone)]
+pub struct YggdrasilAuthenticateOutput {
+    pub access_token: String,
+    pub client_token: String,
+    pub selected_profile: Option<YggdrasilProfile>,
+    pub available_profiles: Vec<YggdrasilProfile>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuthlibInjectorStatus {
-    pub installed: bool,
-    pub jar_path: String,
-    pub version: Option<String>,
-    pub sha256: Option<String>,
+#[derive(Debug, Clone)]
+pub struct YggdrasilRefreshOutput {
+    pub access_token: String,
+    pub client_token: String,
+    pub selected_profile: Option<YggdrasilProfile>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProfileTextures {
+    pub skin_url: Option<String>,
+    pub skin_model: Option<String>,
+    pub cape_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct ApiRootMetaRaw {
+struct RawServerMetadata {
     #[serde(default)]
-    meta: ApiRootMetaDetails,
-    #[serde(rename = "skinDomains", default)]
+    meta: Option<RawServerMeta>,
+    #[serde(default, rename = "skinDomains")]
     skin_domains: Vec<String>,
+    #[serde(default, rename = "signaturePublickey")]
+    signature_publickey: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct ApiRootMetaDetails {
-    #[serde(rename = "serverName")]
+#[derive(Debug, Deserialize)]
+struct RawServerMeta {
+    #[serde(default, rename = "serverName")]
     server_name: Option<String>,
-    #[serde(rename = "implementationName")]
+    #[serde(default, rename = "implementationName")]
     implementation_name: Option<String>,
-    #[serde(rename = "implementationVersion")]
+    #[serde(default, rename = "implementationVersion")]
     implementation_version: Option<String>,
     #[serde(default)]
-    links: ApiRootLinks,
+    links: Option<RawServerLinks>,
+    #[serde(default, rename = "feature.non_email_login")]
+    non_email_login: Option<bool>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct ApiRootLinks {
+#[derive(Debug, Deserialize)]
+struct RawServerLinks {
+    #[serde(default)]
     homepage: Option<String>,
+    #[serde(default)]
     register: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct YggdrasilErrorResponse {
-    #[serde(default)]
-    error: String,
-    #[serde(rename = "errorMessage", default)]
-    error_message: String,
+#[derive(Debug, Serialize)]
+struct AuthenticateRequest<'a> {
+    agent: AuthenticateAgent<'a>,
+    username: &'a str,
+    password: &'a str,
+    #[serde(rename = "clientToken")]
+    client_token: &'a str,
+    #[serde(rename = "requestUser")]
+    request_user: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct AuthenticateAgent<'a> {
+    name: &'a str,
+    version: u8,
 }
 
 #[derive(Debug, Deserialize)]
-struct YggdrasilAuthRawResponse {
+struct RawAuthenticateResponse {
     #[serde(rename = "accessToken")]
     access_token: String,
     #[serde(rename = "clientToken")]
     client_token: Option<String>,
-    #[serde(rename = "selectedProfile")]
-    selected_profile: Option<YggdrasilProfileRaw>,
-    #[serde(rename = "availableProfiles", default)]
-    available_profiles: Vec<YggdrasilProfileRaw>,
+    #[serde(default, rename = "selectedProfile")]
+    selected_profile: Option<RawProfile>,
+    #[serde(default, rename = "availableProfiles")]
+    available_profiles: Vec<RawProfile>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-struct YggdrasilProfileRaw {
+#[derive(Debug, Serialize, Deserialize)]
+struct RawProfile {
     id: String,
     name: String,
 }
 
-#[derive(Debug, Deserialize)]
-struct YggdrasilSessionProfileRaw {
-    #[serde(default)]
-    properties: Vec<YggdrasilPropertyRaw>,
+#[derive(Debug, Serialize)]
+struct RefreshRequest<'a> {
+    #[serde(rename = "accessToken")]
+    access_token: &'a str,
+    #[serde(rename = "clientToken")]
+    client_token: &'a str,
+    #[serde(rename = "requestUser")]
+    request_user: bool,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        rename = "selectedProfile"
+    )]
+    selected_profile: Option<RawProfile>,
 }
 
 #[derive(Debug, Deserialize)]
-struct YggdrasilPropertyRaw {
+struct RawRefreshResponse {
+    #[serde(rename = "accessToken")]
+    access_token: String,
+    #[serde(rename = "clientToken")]
+    client_token: Option<String>,
+    #[serde(default, rename = "selectedProfile")]
+    selected_profile: Option<RawProfile>,
+}
+
+#[derive(Debug, Serialize)]
+struct TokenPairRequest<'a> {
+    #[serde(rename = "accessToken")]
+    access_token: &'a str,
+    #[serde(rename = "clientToken")]
+    client_token: &'a str,
+}
+
+#[derive(Debug, Deserialize)]
+struct YggdrasilErrorPayload {
+    #[serde(default)]
+    error: String,
+    #[serde(default, rename = "errorMessage")]
+    error_message: String,
+    #[serde(default)]
+    cause: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SessionProfileResponse {
+    #[serde(default)]
+    properties: Vec<SessionProfileProperty>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SessionProfileProperty {
     name: String,
     value: String,
 }
 
 #[derive(Debug, Deserialize)]
-struct DecodedTexturesPayload {
+struct TexturesPayload {
     #[serde(default)]
-    textures: DecodedTexturesMap,
+    textures: TexturesInner,
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct DecodedTexturesMap {
-    #[serde(rename = "SKIN")]
-    skin: Option<DecodedSkinTexture>,
-    #[serde(rename = "CAPE")]
-    cape: Option<DecodedCapeTexture>,
+struct TexturesInner {
+    #[serde(default, rename = "SKIN")]
+    skin: Option<TextureSkin>,
+    #[serde(default, rename = "CAPE")]
+    cape: Option<TextureCape>,
 }
 
 #[derive(Debug, Deserialize)]
-struct DecodedSkinTexture {
+struct TextureSkin {
     url: String,
     #[serde(default)]
-    metadata: Option<DecodedSkinMetadata>,
+    metadata: Option<TextureSkinMetadata>,
 }
 
 #[derive(Debug, Deserialize)]
-struct DecodedSkinMetadata {
+struct TextureSkinMetadata {
+    #[serde(default)]
     model: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct DecodedCapeTexture {
+struct TextureCape {
     url: String,
 }
 
-#[derive(Debug, Deserialize)]
-struct AuthlibInjectorArtifactMeta {
-    version: String,
-    download_url: String,
-    #[serde(default)]
-    checksums: Option<AuthlibInjectorChecksums>,
-}
-
-#[derive(Debug, Deserialize)]
-struct AuthlibInjectorChecksums {
-    sha256: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct CachedInjectorMeta {
-    version: String,
-    sha256: String,
-}
-
-/// Normalizes a user-supplied Yggdrasil URL by ensuring an HTTP(S) scheme.
-pub fn normalize_api_input(raw: &str) -> Result<String, AuthError> {
+/// 规范化用户输入的皮肤站地址：无协议时按 Authlib-Injector 规范自动补全 HTTPS。
+pub fn normalize_initial_url(raw: &str) -> Result<Url, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(AuthError::InvalidInput("外置登录服务器地址不能为空".to_string()));
+        return Err("请输入第三方皮肤站服务器地址".to_string());
     }
-    let with_scheme = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+
+    let with_scheme = if trimmed.contains("://") {
         trimmed.to_string()
     } else {
         format!("https://{trimmed}")
     };
-    Ok(with_scheme)
+
+    let parsed = Url::parse(&with_scheme)
+        .map_err(|e| format!("皮肤站地址格式无效：{e}"))?;
+
+    match parsed.scheme() {
+        "https" | "http" => Ok(parsed),
+        other => Err(format!("不支持的协议 `{other}`，仅支持 HTTPS/HTTP 地址")),
+    }
 }
 
-/// Follows the Authlib-Injector Launcher Spec (ALI `X-Authlib-Injector-API-Location` discovery)
-/// and prefetches the API Root JSON metadata (Base64-encoded for JVM injection).
-pub async fn discover_yggdrasil_server(
+/// 规范化 API 根路径（移除末尾多余斜杠）。
+pub fn canonical_api_root(url: &Url) -> String {
+    url.as_str().trim_end_matches('/').to_string()
+}
+
+/// 按照 Authlib-Injector 规范探测皮肤站服务器：
+/// 1. 缺省协议自动补全 HTTPS；
+/// 2. 跟随 3xx 重定向并检查 `X-Authlib-Injector-API-Location` (ALI) 响应头；
+/// 3. 若 ALI 指向不同地址则再次 GET 获取真正的 API 根元数据；
+/// 4. 校验 Yggdrasil 元数据并计算 Base64 预取串（用于 `-Dauthlibinjector.yggdrasil.prefetched`）。
+pub async fn probe_yggdrasil_server(
     client: &reqwest::Client,
     raw_url: &str,
-) -> Result<YggdrasilServerInfo, AuthError> {
-    let initial_url = normalize_api_input(raw_url)?;
-    let resp = client
-        .get(&initial_url)
+) -> Result<YggdrasilServerInfo, String> {
+    let initial_url = normalize_initial_url(raw_url)?;
+
+    let first_resp = client
+        .get(initial_url.clone())
         .header("Accept", "application/json")
         .send()
         .await
-        .map_err(|e| AuthError::Network(format!("连接外置登录服务器失败: {e}")))?;
+        .map_err(|e| format!("无法连接皮肤站服务器：{e}"))?;
 
-    let final_url = resp.url().clone();
-    let ali_header = resp
+    if !first_resp.status().is_success() {
+        return Err(format!(
+            "探测皮肤站失败（HTTP {}），请检查服务器地址是否正确",
+            first_resp.status()
+        ));
+    }
+
+    let first_final_url = first_resp.url().clone();
+    let ali_location = first_resp
         .headers()
         .get(ALI_HEADER)
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned);
+        .map(ToString::to_string);
 
-    let (resolved_api_url, meta_body) = if let Some(location) = ali_header {
-        let resolved = final_url
-            .join(&location)
-            .map_err(|e| AuthError::Yggdrasil(format!("解析 ALI 头部地址失败: {e}")))?;
-        let ali_url = ensure_trailing_slash(resolved.as_str());
-        let ali_resp = client
-            .get(&ali_url)
-            .header("Accept", "application/json")
-            .send()
-            .await
-            .map_err(|e| AuthError::Network(format!("请求 Yggdrasil API Root 失败: {e}")))?;
-        if !ali_resp.status().is_success() {
-            return Err(AuthError::Yggdrasil(format!(
-                "Yggdrasil API Root 返回 HTTP {}",
-                ali_resp.status()
-            )));
+    let (api_url, raw_metadata_text) = if let Some(ali) = ali_location {
+        let resolved = first_final_url
+            .join(&ali)
+            .map_err(|e| format!("解析 ALI 响应头 `{ali}` 失败：{e}"))?;
+
+        if canonical_api_root(&resolved) != canonical_api_root(&first_final_url) {
+            let meta_resp = client
+                .get(resolved.clone())
+                .header("Accept", "application/json")
+                .send()
+                .await
+                .map_err(|e| format!("访问 ALI 指示的 API 地址失败：{e}"))?;
+
+            if !meta_resp.status().is_success() {
+                return Err(format!(
+                    "访问 Yggdrasil API 根路径失败（HTTP {}）",
+                    meta_resp.status()
+                ));
+            }
+            let final_meta_url = meta_resp.url().clone();
+            let text = meta_resp
+                .text()
+                .await
+                .map_err(|e| format!("读取 Yggdrasil 元数据失败：{e}"))?;
+            (final_meta_url, text)
+        } else {
+            let text = first_resp
+                .text()
+                .await
+                .map_err(|e| format!("读取 Yggdrasil 元数据失败：{e}"))?;
+            (first_final_url, text)
         }
-        let body = ali_resp
-            .text()
-            .await
-            .map_err(|e| AuthError::Network(format!("读取 API Root 元数据失败: {e}")))?;
-        (ali_url, body)
     } else {
-        if !resp.status().is_success() {
-            return Err(AuthError::Yggdrasil(format!(
-                "验证服务器返回 HTTP {}",
-                resp.status()
-            )));
-        }
-        let body = resp
+        let text = first_resp
             .text()
             .await
-            .map_err(|e| AuthError::Network(format!("读取验证服务器元数据失败: {e}")))?;
-        (ensure_trailing_slash(final_url.as_str()), body)
+            .map_err(|e| format!("读取皮肤站响应失败：{e}"))?;
+        (first_final_url, text)
     };
 
-    let parsed: ApiRootMetaRaw = serde_json::from_str(&meta_body).map_err(|e| {
-        AuthError::Yggdrasil(format!(
-            "该地址不是有效的 Yggdrasil / Authlib-Injector API Root: {e}"
-        ))
+    let parsed: RawServerMetadata = serde_json::from_str(&raw_metadata_text).map_err(|_| {
+        "该地址未返回有效的 Yggdrasil 元数据 JSON，也未包含 X-Authlib-Injector-API-Location 响应头，请确认输入的是支持外置登录的皮肤站地址".to_string()
     })?;
 
-    let prefetched_meta_b64 = STANDARD.encode(meta_body.as_bytes());
-    let server_name = parsed
-        .meta
-        .server_name
+    if parsed.meta.is_none() && parsed.signature_publickey.is_none() && parsed.skin_domains.is_empty()
+    {
+        return Err("服务端返回的 JSON 不符合 Yggdrasil API 元数据规范".to_string());
+    }
+
+    let api_root = canonical_api_root(&api_url);
+    let fallback_name = api_url
+        .host_str()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| api_root.clone());
+
+    let meta = parsed.meta;
+    let server_name = meta
+        .as_ref()
+        .and_then(|m| m.server_name.clone())
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| resolved_api_url.clone());
+        .unwrap_or(fallback_name);
+
+    let prefetched_base64 = STANDARD.encode(raw_metadata_text.as_bytes());
 
     Ok(YggdrasilServerInfo {
-        api_url: resolved_api_url,
+        api_root,
         server_name,
-        implementation_name: parsed.meta.implementation_name,
-        implementation_version: parsed.meta.implementation_version,
-        homepage: parsed.meta.links.homepage,
-        register_url: parsed.meta.links.register,
+        implementation_name: meta.as_ref().and_then(|m| m.implementation_name.clone()),
+        implementation_version: meta.as_ref().and_then(|m| m.implementation_version.clone()),
+        homepage: meta
+            .as_ref()
+            .and_then(|m| m.links.as_ref())
+            .and_then(|l| l.homepage.clone()),
+        register: meta
+            .as_ref()
+            .and_then(|m| m.links.as_ref())
+            .and_then(|l| l.register.clone()),
+        non_email_login: meta
+            .as_ref()
+            .and_then(|m| m.non_email_login)
+            .unwrap_or(false),
+        prefetched_base64,
         skin_domains: parsed.skin_domains,
-        prefetched_meta_b64,
+        last_checked_at: now_unix_secs(),
     })
 }
 
-/// Authenticates against `{api_root}/authserver/authenticate`.
-/// Returns either a ready `AccountProfile` or a list of selectable character profiles.
-pub async fn authenticate_yggdrasil(
+/// 调用 `POST {api_root}/authserver/authenticate` 执行皮肤站登录。
+pub async fn authenticate(
     client: &reqwest::Client,
-    server: &YggdrasilServerInfo,
+    api_root: &str,
     username: &str,
     password: &str,
-) -> Result<Result<AccountProfile, (String, String, Vec<YggdrasilProfileChoice>)>, AuthError> {
-    let trimmed_user = username.trim();
-    if trimmed_user.is_empty() || password.is_empty() {
-        return Err(AuthError::InvalidInput("账号与密码均不能为空".to_string()));
-    }
-
-    let client_token = uuid::Uuid::new_v4().simple().to_string();
-    let endpoint = format!("{}authserver/authenticate", ensure_trailing_slash(&server.api_url));
-
-    let payload = json!({
-        "username": trimmed_user,
-        "password": password,
-        "clientToken": client_token,
-        "requestUser": true,
-        "agent": {
-            "name": "Minecraft",
-            "version": 1
-        }
-    });
+    client_token: &str,
+) -> Result<YggdrasilAuthenticateOutput, String> {
+    let url = format!("{}/authserver/authenticate", api_root.trim_end_matches('/'));
+    let payload = AuthenticateRequest {
+        agent: AuthenticateAgent {
+            name: "Minecraft",
+            version: 1,
+        },
+        username,
+        password,
+        client_token,
+        request_user: true,
+    };
 
     let resp = client
-        .post(&endpoint)
-        .header("Accept", "application/json")
+        .post(&url)
         .json(&payload)
         .send()
         .await
-        .map_err(|e| AuthError::Network(format!("请求外置登录认证接口失败: {e}")))?;
+        .map_err(|e| format!("连接皮肤站认证接口失败：{e}"))?;
 
-    let status = resp.status();
-    let body = resp
-        .text()
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format_yggdrasil_error(status.as_u16(), &body));
+    }
+
+    let raw: RawAuthenticateResponse = resp
+        .json()
         .await
-        .map_err(|e| AuthError::Network(format!("读取外置登录响应失败: {e}")))?;
+        .map_err(|e| format!("解析皮肤站登录响应失败：{e}"))?;
 
-    if !status.is_success() {
-        if let Ok(err) = serde_json::from_str::<YggdrasilErrorResponse>(&body) {
-            let msg = if !err.error_message.is_empty() {
-                err.error_message
-            } else {
-                err.error
-            };
-            return Err(AuthError::Yggdrasil(msg));
-        }
-        return Err(AuthError::Yggdrasil(format!("HTTP {status}: {body}")));
+    let selected_profile = match raw.selected_profile {
+        Some(p) => Some(YggdrasilProfile {
+            id: normalize_uuid(&p.id)?,
+            name: p.name,
+        }),
+        None => None,
+    };
+
+    let mut available_profiles = Vec::with_capacity(raw.available_profiles.len());
+    for p in raw.available_profiles {
+        available_profiles.push(YggdrasilProfile {
+            id: normalize_uuid(&p.id)?,
+            name: p.name,
+        });
     }
 
-    let raw: YggdrasilAuthRawResponse = serde_json::from_str(&body)
-        .map_err(|e| AuthError::Yggdrasil(format!("解析外置登录响应失败: {e}")))?;
-
-    let returned_client_token = raw.client_token.unwrap_or(client_token);
-
-    if let Some(selected) = raw.selected_profile {
-        let profile = build_yggdrasil_account(
-            client,
-            server,
-            raw.access_token,
-            returned_client_token,
-            &selected.id,
-            &selected.name,
-            None,
-        )
-        .await?;
-        return Ok(Ok(profile));
-    }
-
-    if raw.available_profiles.is_empty() {
-        return Err(AuthError::Yggdrasil(
-            "该外置登录账号下尚未创建任何游戏角色，请先前往皮肤站创建角色".to_string(),
-        ));
-    }
-
-    if raw.available_profiles.len() == 1 {
-        let only = &raw.available_profiles[0];
-        let bound = select_and_bind_profile(
-            client,
-            server,
-            &raw.access_token,
-            &returned_client_token,
-            &only.id,
-            &only.name,
-        )
-        .await?;
-        return Ok(Ok(bound));
-    }
-
-    let choices: Vec<YggdrasilProfileChoice> = raw
-        .available_profiles
-        .into_iter()
-        .filter_map(|p| {
-            let uuid = format_hyphenated_uuid(&p.id).ok()?;
-            Some(YggdrasilProfileChoice {
-                id: p.id,
-                uuid,
-                name: p.name,
-            })
-        })
-        .collect();
-
-    Ok(Err((raw.access_token, returned_client_token, choices)))
+    Ok(YggdrasilAuthenticateOutput {
+        access_token: raw.access_token,
+        client_token: raw
+            .client_token
+            .unwrap_or_else(|| client_token.to_string()),
+        selected_profile,
+        available_profiles,
+    })
 }
 
-/// Binds a specific character profile to an existing Yggdrasil accessToken via `/authserver/refresh`.
-pub async fn select_and_bind_profile(
+/// 调用 `POST {api_root}/authserver/refresh` 刷新令牌或为未绑定令牌选择指定角色。
+///
+/// 注意：按 Yggdrasil 规范，仅在令牌尚未绑定角色时传入 `select_profile`；刷新已绑定令牌时必须传 `None`。
+pub async fn refresh(
     client: &reqwest::Client,
-    server: &YggdrasilServerInfo,
+    api_root: &str,
     access_token: &str,
     client_token: &str,
-    profile_id: &str,
-    profile_name: &str,
-) -> Result<AccountProfile, AuthError> {
-    let endpoint = format!("{}authserver/refresh", ensure_trailing_slash(&server.api_url));
-    let payload = json!({
-        "accessToken": access_token,
-        "clientToken": client_token,
-        "requestUser": true,
-        "selectedProfile": {
-            "id": strip_uuid_hyphens(profile_id),
-            "name": profile_name
-        }
-    });
+    select_profile: Option<(&str, &str)>,
+) -> Result<YggdrasilRefreshOutput, String> {
+    let url = format!("{}/authserver/refresh", api_root.trim_end_matches('/'));
+    let payload = RefreshRequest {
+        access_token,
+        client_token,
+        request_user: true,
+        selected_profile: select_profile.map(|(id, name)| RawProfile {
+            id: strip_uuid_dashes(id),
+            name: name.to_string(),
+        }),
+    };
 
     let resp = client
-        .post(&endpoint)
-        .header("Accept", "application/json")
+        .post(&url)
         .json(&payload)
         .send()
         .await
-        .map_err(|e| AuthError::Network(format!("绑定角色失败: {e}")))?;
+        .map_err(|e| format!("刷新皮肤站令牌失败：{e}"))?;
 
-    let status = resp.status();
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| AuthError::Network(format!("读取绑定角色响应失败: {e}")))?;
-
-    if !status.is_success() {
-        return Err(AuthError::Yggdrasil(format!(
-            "绑定外置登录角色失败 (HTTP {status}): {body}"
-        )));
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format_yggdrasil_error(status.as_u16(), &body));
     }
 
-    let raw: YggdrasilAuthRawResponse = serde_json::from_str(&body)
-        .map_err(|e| AuthError::Yggdrasil(format!("解析刷新响应失败: {e}")))?;
-
-    let selected = raw.selected_profile.unwrap_or(YggdrasilProfileRaw {
-        id: profile_id.to_string(),
-        name: profile_name.to_string(),
-    });
-
-    build_yggdrasil_account(
-        client,
-        server,
-        raw.access_token,
-        raw.client_token.unwrap_or_else(|| client_token.to_string()),
-        &selected.id,
-        &selected.name,
-        None,
-    )
-    .await
-}
-
-/// Validates and refreshes a stored Yggdrasil account token + server prefetched metadata + skin.
-pub async fn refresh_yggdrasil_account(
-    client: &reqwest::Client,
-    account: &AccountProfile,
-) -> Result<AccountProfile, AuthError> {
-    let api_url = account
-        .api_url
-        .as_deref()
-        .ok_or_else(|| AuthError::Yggdrasil("账户缺少外置登录 API 地址".to_string()))?;
-
-    let server = discover_yggdrasil_server(client, api_url).await?;
-    let client_token = account
-        .client_token
-        .clone()
-        .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
-
-    // First check whether the existing token is still valid.
-    let validate_endpoint = format!("{}authserver/validate", ensure_trailing_slash(&server.api_url));
-    let validate_ok = client
-        .post(&validate_endpoint)
-        .json(&json!({
-            "accessToken": account.access_token,
-            "clientToken": client_token
-        }))
-        .send()
+    let raw: RawRefreshResponse = resp
+        .json()
         .await
-        .map(|r| r.status().is_success())
-        .unwrap_or(false);
+        .map_err(|e| format!("解析皮肤站刷新响应失败：{e}"))?;
 
-    if validate_ok {
-        let mut updated = account.clone();
-        updated.api_url = Some(server.api_url.clone());
-        updated.server_name = Some(server.server_name.clone());
-        updated.prefetched_meta_b64 = Some(server.prefetched_meta_b64.clone());
-        if let Some((skin, cape)) =
-            fetch_yggdrasil_textures(client, &server.api_url, &account.uuid).await
-        {
-            updated.skin = skin;
-            updated.cape = cape;
-        }
-        updated.last_used_at = unix_now_secs();
-        return Ok(updated);
-    }
-
-    // Otherwise try /authserver/refresh.
-    let refresh_endpoint = format!("{}authserver/refresh", ensure_trailing_slash(&server.api_url));
-    let resp = client
-        .post(&refresh_endpoint)
-        .header("Accept", "application/json")
-        .json(&json!({
-            "accessToken": account.access_token,
-            "clientToken": client_token,
-            "requestUser": true
-        }))
-        .send()
-        .await
-        .map_err(|e| AuthError::Network(format!("刷新外置登录令牌失败: {e}")))?;
-
-    let status = resp.status();
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| AuthError::Network(format!("读取外置登录刷新响应失败: {e}")))?;
-
-    if !status.is_success() {
-        return Err(AuthError::TokenExpired);
-    }
-
-    let raw: YggdrasilAuthRawResponse = serde_json::from_str(&body)
-        .map_err(|e| AuthError::Yggdrasil(format!("解析外置登录刷新响应失败: {e}")))?;
-
-    let selected = raw.selected_profile.unwrap_or(YggdrasilProfileRaw {
-        id: strip_uuid_hyphens(&account.uuid),
-        name: account.username.clone(),
-    });
-
-    let mut refreshed = build_yggdrasil_account(
-        client,
-        &server,
-        raw.access_token,
-        raw.client_token.unwrap_or(client_token),
-        &selected.id,
-        &selected.name,
-        Some(account.id.clone()),
-    )
-    .await?;
-    refreshed.created_at = account.created_at;
-    Ok(refreshed)
-}
-
-async fn build_yggdrasil_account(
-    client: &reqwest::Client,
-    server: &YggdrasilServerInfo,
-    access_token: String,
-    client_token: String,
-    raw_profile_id: &str,
-    profile_name: &str,
-    existing_id: Option<String>,
-) -> Result<AccountProfile, AuthError> {
-    let uuid = format_hyphenated_uuid(raw_profile_id)?;
-    let (skin, cape) = fetch_yggdrasil_textures(client, &server.api_url, &uuid)
-        .await
-        .unwrap_or((None, None));
-    let now = unix_now_secs();
-
-    Ok(AccountProfile {
-        id: existing_id.unwrap_or_else(|| {
-            format!(
-                "ygg-{}-{}",
-                strip_uuid_hyphens(&uuid),
-                &uuid::Uuid::new_v4().simple().to_string()[..8]
-            )
+    let selected_profile = match raw.selected_profile {
+        Some(p) => Some(YggdrasilProfile {
+            id: normalize_uuid(&p.id)?,
+            name: p.name,
         }),
-        kind: AccountKind::AuthlibInjector,
-        username: profile_name.to_string(),
-        uuid,
-        access_token,
-        xuid: None,
-        refresh_token: None,
-        client_token: Some(client_token),
-        client_id: None,
-        api_url: Some(server.api_url.clone()),
-        server_name: Some(server.server_name.clone()),
-        prefetched_meta_b64: Some(server.prefetched_meta_b64.clone()),
-        skin,
-        cape,
-        has_game_ownership: true,
-        expires_at: None,
-        created_at: now,
-        last_used_at: now,
+        None => None,
+    };
+
+    Ok(YggdrasilRefreshOutput {
+        access_token: raw.access_token,
+        client_token: raw
+            .client_token
+            .unwrap_or_else(|| client_token.to_string()),
+        selected_profile,
     })
 }
 
-async fn fetch_yggdrasil_textures(
+/// 调用 `POST {api_root}/authserver/validate` 校验令牌是否有效。
+pub async fn validate(
     client: &reqwest::Client,
-    api_url: &str,
-    uuid: &str,
-) -> Option<(Option<SkinInfo>, Option<CapeInfo>)> {
-    let undashed = strip_uuid_hyphens(uuid);
-    let url = format!(
-        "{}sessionserver/session/minecraft/profile/{undashed}",
-        ensure_trailing_slash(api_url)
-    );
-    let resp = client.get(&url).send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    let profile: YggdrasilSessionProfileRaw = resp.json().await.ok()?;
-    let textures_prop = profile
-        .properties
-        .into_iter()
-        .find(|p| p.name == "textures")?;
-    let decoded_bytes = STANDARD.decode(textures_prop.value.trim()).ok()?;
-    let decoded: DecodedTexturesPayload = serde_json::from_slice(&decoded_bytes).ok()?;
-
-    let skin = decoded.textures.skin.map(|s| SkinInfo {
-        id: None,
-        url: s.url,
-        variant: match s.metadata.and_then(|m| m.model).as_deref() {
-            Some("slim") => "SLIM".to_string(),
-            _ => "CLASSIC".to_string(),
-        },
-        state: Some("ACTIVE".to_string()),
-    });
-
-    let cape = decoded.textures.cape.map(|c| CapeInfo {
-        id: None,
-        url: c.url,
-        alias: None,
-    });
-
-    Some((skin, cape))
-}
-
-pub fn authlib_injector_jar_path(data_dir: &Path) -> PathBuf {
-    data_dir
-        .join("authlib-injector")
-        .join("authlib-injector.jar")
-}
-
-fn authlib_injector_meta_path(data_dir: &Path) -> PathBuf {
-    data_dir
-        .join("authlib-injector")
-        .join("authlib-injector.meta.json")
-}
-
-pub fn get_authlib_injector_status(data_dir: &Path) -> AuthlibInjectorStatus {
-    let jar_path = authlib_injector_jar_path(data_dir);
-    let installed = jar_path.is_file();
-    let meta: Option<CachedInjectorMeta> = fs::read_to_string(authlib_injector_meta_path(data_dir))
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok());
-
-    AuthlibInjectorStatus {
-        installed,
-        jar_path: jar_path.to_string_lossy().to_string(),
-        version: meta.as_ref().map(|m| m.version.clone()),
-        sha256: meta.as_ref().map(|m| m.sha256.clone()),
-    }
-}
-
-/// Ensures `authlib-injector.jar` exists locally, downloading from BMCLAPI mirror (with official fallback)
-/// and verifying its SHA-256 checksum when missing or when `force_update` is true.
-pub async fn ensure_authlib_injector_jar(
-    client: &reqwest::Client,
-    data_dir: &Path,
-    force_update: bool,
-) -> Result<AuthlibInjectorStatus, AuthError> {
-    let jar_path = authlib_injector_jar_path(data_dir);
-    if !force_update && jar_path.is_file() {
-        return Ok(get_authlib_injector_status(data_dir));
-    }
-
-    let artifact = fetch_latest_artifact_meta(client).await?;
+    api_root: &str,
+    access_token: &str,
+    client_token: &str,
+) -> Result<bool, String> {
+    let url = format!("{}/authserver/validate", api_root.trim_end_matches('/'));
     let resp = client
-        .get(&artifact.download_url)
+        .post(&url)
+        .json(&TokenPairRequest {
+            access_token,
+            client_token,
+        })
         .send()
         .await
-        .map_err(|e| AuthError::AuthlibInjector(format!("下载 authlib-injector.jar 失败: {e}")))?;
+        .map_err(|e| format!("校验皮肤站令牌时网络异常：{e}"))?;
 
-    if !resp.status().is_success() {
-        return Err(AuthError::AuthlibInjector(format!(
-            "下载 authlib-injector.jar 返回 HTTP {}",
-            resp.status()
-        )));
+    if resp.status().is_success() {
+        return Ok(true);
+    }
+    if resp.status().as_u16() == 403 || resp.status().as_u16() == 401 {
+        return Ok(false);
     }
 
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| AuthError::AuthlibInjector(format!("读取 jar 数据流失败: {e}")))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    Err(format_yggdrasil_error(status.as_u16(), &body))
+}
 
-    let computed_sha256 = sha256_hex(&bytes);
-    if let Some(expected) = artifact.checksums.and_then(|c| c.sha256) {
-        if !expected.eq_ignore_ascii_case(&computed_sha256) {
-            return Err(AuthError::AuthlibInjector(format!(
-                "authlib-injector.jar SHA-256 校验失败: 期望 {expected}, 实际 {computed_sha256}"
-            )));
-        }
-    }
+/// 调用 `POST {api_root}/authserver/invalidate` 吊销令牌（尽力而为，用于登出/移除账号）。
+pub async fn invalidate(
+    client: &reqwest::Client,
+    api_root: &str,
+    access_token: &str,
+    client_token: &str,
+) -> Result<(), String> {
+    let url = format!("{}/authserver/invalidate", api_root.trim_end_matches('/'));
+    let _ = client
+        .post(&url)
+        .json(&TokenPairRequest {
+            access_token,
+            client_token,
+        })
+        .send()
+        .await;
+    Ok(())
+}
 
-    if let Some(parent) = jar_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| AuthError::Storage(format!("创建 authlib-injector 目录失败: {e}")))?;
-    }
+/// 查询角色材质属性并解析皮肤/披风 URL 与模型类型（`classic` / `slim`）。
+pub async fn fetch_profile_textures(
+    client: &reqwest::Client,
+    api_root: &str,
+    uuid: &str,
+) -> ProfileTextures {
+    let unsigned = strip_uuid_dashes(uuid);
+    let url = format!(
+        "{}/sessionserver/session/minecraft/profile/{unsigned}",
+        api_root.trim_end_matches('/')
+    );
 
-    let tmp_path = jar_path.with_extension("jar.tmp");
-    fs::write(&tmp_path, &bytes)
-        .map_err(|e| AuthError::Storage(format!("写入 authlib-injector 临时文件失败: {e}")))?;
-    fs::rename(&tmp_path, &jar_path)
-        .map_err(|e| AuthError::Storage(format!("保存 authlib-injector.jar 失败: {e}")))?;
-
-    let cached_meta = CachedInjectorMeta {
-        version: artifact.version.clone(),
-        sha256: computed_sha256.clone(),
+    let Ok(resp) = client.get(&url).send().await else {
+        return ProfileTextures::default();
     };
-    if let Ok(meta_json) = serde_json::to_string_pretty(&cached_meta) {
-        let _ = fs::write(authlib_injector_meta_path(data_dir), meta_json);
+    if !resp.status().is_success() {
+        return ProfileTextures::default();
     }
+    let Ok(profile) = resp.json::<SessionProfileResponse>().await else {
+        return ProfileTextures::default();
+    };
 
-    Ok(AuthlibInjectorStatus {
-        installed: true,
-        jar_path: jar_path.to_string_lossy().to_string(),
-        version: Some(artifact.version),
-        sha256: Some(computed_sha256),
+    let Some(prop) = profile.properties.iter().find(|p| p.name == "textures") else {
+        return ProfileTextures::default();
+    };
+
+    parse_textures_base64(&prop.value).unwrap_or_default()
+}
+
+pub fn parse_textures_base64(encoded: &str) -> Option<ProfileTextures> {
+    let cleaned: String = encoded.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = STANDARD.decode(&cleaned).ok()?;
+    let payload: TexturesPayload = serde_json::from_slice(&bytes).ok()?;
+
+    let skin_url = payload.textures.skin.as_ref().map(|s| s.url.clone());
+    let skin_model = payload.textures.skin.as_ref().map(|s| {
+        match s
+            .metadata
+            .as_ref()
+            .and_then(|m| m.model.as_deref())
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("slim") => "slim".to_string(),
+            _ => "classic".to_string(),
+        }
+    });
+    let cape_url = payload.textures.cape.map(|c| c.url);
+
+    Some(ProfileTextures {
+        skin_url,
+        skin_model,
+        cape_url,
     })
 }
 
-async fn fetch_latest_artifact_meta(
-    client: &reqwest::Client,
-) -> Result<AuthlibInjectorArtifactMeta, AuthError> {
-    let urls = [
-        AUTHLIB_INJECTOR_LATEST_MIRROR,
-        AUTHLIB_INJECTOR_LATEST_OFFICIAL,
-    ];
-    let mut last_err = String::new();
-
-    for url in urls {
-        match client.get(url).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                if let Ok(meta) = resp.json::<AuthlibInjectorArtifactMeta>().await {
-                    return Ok(meta);
-                }
+fn format_yggdrasil_error(status: u16, body: &str) -> String {
+    if let Ok(err) = serde_json::from_str::<YggdrasilErrorPayload>(body) {
+        let lower_msg = err.error_message.to_ascii_lowercase();
+        if err.error == "ForbiddenOperationException" {
+            if lower_msg.contains("invalid credentials")
+                || lower_msg.contains("invalid username or password")
+            {
+                return format!("账号或密码错误（{}）", err.error_message);
             }
-            Ok(resp) => {
-                last_err = format!("{url} -> HTTP {}", resp.status());
-            }
-            Err(e) => {
-                last_err = format!("{url} -> {e}");
+            if lower_msg.contains("invalid token") {
+                return "皮肤站登录令牌已失效，请重新输入密码登录".to_string();
             }
         }
+        if !err.error_message.is_empty() {
+            if let Some(cause) = err.cause.filter(|c| !c.is_empty()) {
+                return format!("{}（{}）", err.error_message, cause);
+            }
+            return err.error_message;
+        }
+        if !err.error.is_empty() {
+            return format!("皮肤站认证失败：{}（HTTP {status}）", err.error);
+        }
     }
-
-    Err(AuthError::AuthlibInjector(format!(
-        "无法获取 authlib-injector 最新版本元数据 ({last_err})"
-    )))
-}
-
-/// Builds JVM option pairs `(key_without_dash, value)` for `lighty-launcher`'s `with_jvm_options()`.
-///
-/// `lighty-launch`'s `format_jvm_option` turns:
-/// - `("javaagent:<jar>", "<api_url>")` -> `-javaagent:<jar>=<api_url>`
-/// - `("Dauthlibinjector.side", "client")` -> `-Dauthlibinjector.side=client`
-/// - `("Dauthlibinjector.yggdrasil.prefetched", "<b64>")` -> `-Dauthlibinjector.yggdrasil.prefetched=<b64>`
-pub fn build_authlib_injector_jvm_options(
-    jar_path: &Path,
-    api_url: &str,
-    prefetched_meta_b64: Option<&str>,
-) -> Vec<(String, String)> {
-    let normalized_jar = jar_path.to_string_lossy().replace('\\', "/");
-    let mut opts = vec![
-        (format!("javaagent:{normalized_jar}"), api_url.to_string()),
-        ("Dauthlibinjector.side".to_string(), "client".to_string()),
-    ];
-
-    if let Some(b64) = prefetched_meta_b64.filter(|s| !s.is_empty()) {
-        opts.push((
-            "Dauthlibinjector.yggdrasil.prefetched".to_string(),
-            b64.to_string(),
-        ));
-    }
-
-    opts
-}
-
-fn ensure_trailing_slash(url: &str) -> String {
-    if url.ends_with('/') {
-        url.to_string()
-    } else {
-        format!("{url}/")
-    }
-}
-
-fn sha256_hex(data: &[u8]) -> String {
-    let digest = Sha256::digest(data);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        out.push_str(&format!("{byte:02x}"));
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn builds_expected_javaagent_jvm_options() {
-        let opts = build_authlib_injector_jvm_options(
-            Path::new("C:\\Users\\demo\\tmcl\\authlib-injector\\authlib-injector.jar"),
-            "https://littleskin.cn/api/yggdrasil/",
-            Some("eyJtZXRhIjp7fX0="),
-        );
-        assert_eq!(
-            opts[0],
-            (
-                "javaagent:C:/Users/demo/tmcl/authlib-injector/authlib-injector.jar".to_string(),
-                "https://littleskin.cn/api/yggdrasil/".to_string()
-            )
-        );
-        assert_eq!(
-            opts[1],
-            ("Dauthlibinjector.side".to_string(), "client".to_string())
-        );
-        assert_eq!(
-            opts[2],
-            (
-                "Dauthlibinjector.yggdrasil.prefetched".to_string(),
-                "eyJtZXRhIjp7fX0=".to_string()
-            )
-        );
-    }
+    format!("皮肤站请求失败（HTTP {status}）：{body}")
 }
