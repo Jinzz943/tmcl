@@ -11,7 +11,18 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from "@/components/ui/input-group";
 
 interface ModsPageProps {
   modResult: ModrinthProjectSummary | null;
@@ -25,17 +36,18 @@ export function ModsPage({
   onLookupModrinth,
 }: ModsPageProps) {
   const [query, setQuery] = useState("sodium");
+  const [hasSearched, setHasSearched] = useState(false);
 
   function handleSearch(target?: string) {
     const slug = (target ?? query).trim();
     if (!slug) return;
     setQuery(slug);
+    setHasSearched(true);
     void onLookupModrinth(slug);
   }
 
   return (
     <div className="space-y-6">
-      {/* Search Card */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
@@ -48,10 +60,12 @@ export function ModsPage({
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          <div className="flex gap-2">
-            <div className="relative flex-1">
-              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <InputGroup>
+              <InputGroupAddon>
+                <Search />
+              </InputGroupAddon>
+              <InputGroupInput
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => {
@@ -60,23 +74,21 @@ export function ModsPage({
                   }
                 }}
                 placeholder="输入 Modrinth 项目 slug，例如 sodium、iris、lithium..."
-                className="pl-9"
               />
-            </div>
+            </InputGroup>
             <Button disabled={isQuerying} onClick={() => handleSearch()}>
               <Search className="size-4" />
               {isQuerying ? "查询中..." : "查询项目"}
             </Button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-            <span>快捷检索：</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs text-muted-foreground">快捷检索</span>
             {FEATURED_MODRINTH_MODS.map((mod) => (
               <Button
                 key={mod.slug}
                 variant="secondary"
-                size="sm"
-                className="h-6 px-2 text-xs"
+                size="xs"
                 onClick={() => handleSearch(mod.slug)}
               >
                 {mod.slug}
@@ -86,8 +98,7 @@ export function ModsPage({
         </CardContent>
       </Card>
 
-      {/* Query Result Card */}
-      {modResult && (
+      {modResult ? (
         <Card className="border-primary/30 bg-primary/5">
           <CardHeader>
             <div className="flex flex-wrap items-start justify-between gap-4">
@@ -106,7 +117,7 @@ export function ModsPage({
                 </CardDescription>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Badge className="gap-1.5 px-2.5 py-1">
                   <Download className="size-3.5" />
                   {modResult.downloads.toLocaleString()} 次下载
@@ -125,9 +136,23 @@ export function ModsPage({
             </div>
           </CardHeader>
         </Card>
+      ) : (
+        hasSearched &&
+        !isQuerying && (
+          <Empty className="border bg-card">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <Blocks />
+              </EmptyMedia>
+              <EmptyTitle>没有查到这个项目</EmptyTitle>
+              <EmptyDescription>
+                确认 slug 是否正确，或从下方推荐里选一个再试。
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        )
       )}
 
-      {/* Curated Discovery Grid */}
       <div className="space-y-3">
         <div className="flex items-center gap-2">
           <Sparkles className="size-4 text-primary" />
@@ -136,10 +161,7 @@ export function ModsPage({
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {FEATURED_MODRINTH_MODS.map((mod) => (
-            <Card
-              key={mod.slug}
-              className="gap-3 py-5 transition hover:border-primary/40"
-            >
+            <Card key={mod.slug} className="gap-3 py-5">
               <CardHeader className="pb-0">
                 <div className="flex items-center justify-between gap-2">
                   <CardTitle className="text-base">{mod.name}</CardTitle>
@@ -150,7 +172,7 @@ export function ModsPage({
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-1 flex-col justify-between gap-4">
-                <p className="text-xs leading-relaxed text-muted-foreground">
+                <p className="text-sm leading-relaxed text-muted-foreground">
                   {mod.summary}
                 </p>
                 <Button

@@ -1,12 +1,5 @@
-import { useState } from "react";
-import {
-  Check,
-  KeyRound,
-  Plus,
-  ShieldCheck,
-  Trash2,
-  UserPlus,
-} from "lucide-react";
+import { useState, type FormEvent } from "react";
+import { Check, KeyRound, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -19,7 +12,16 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupInput } from "@/components/ui/input-group";
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemGroup,
+  ItemMedia,
+  ItemTitle,
+} from "@/components/ui/item";
 import { Label } from "@/components/ui/label";
 
 interface AccountsPageProps {
@@ -39,7 +41,7 @@ export function AccountsPage({
 }: AccountsPageProps) {
   const [newPlayer, setNewPlayer] = useState("");
 
-  function handleAdd(e: React.FormEvent) {
+  function handleAdd(e: FormEvent) {
     e.preventDefault();
     const trimmed = newPlayer.trim();
     if (!trimmed) return;
@@ -49,7 +51,6 @@ export function AccountsPage({
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
-      {/* Offline Accounts List */}
       <Card className="lg:col-span-3">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">
@@ -62,83 +63,86 @@ export function AccountsPage({
         </CardHeader>
 
         <CardContent className="space-y-4">
-          <form onSubmit={handleAdd} className="flex gap-2">
-            <div className="flex-1">
-              <Label htmlFor="new-offline-player" className="sr-only">
-                新增离线玩家名
-              </Label>
-              <Input
+          <form
+            onSubmit={handleAdd}
+            className="flex flex-col gap-2 sm:flex-row"
+          >
+            <Label htmlFor="new-offline-player" className="sr-only">
+              新增离线玩家名
+            </Label>
+            <InputGroup>
+              <InputGroupInput
                 id="new-offline-player"
                 value={newPlayer}
                 onChange={(e) => setNewPlayer(e.target.value)}
                 placeholder="输入新的玩家名，例如 Alex、Builder..."
                 maxLength={24}
               />
-            </div>
+            </InputGroup>
             <Button type="submit" disabled={!newPlayer.trim()}>
-              <UserPlus className="size-4" />
+              <Plus className="size-4" />
               添加角色
             </Button>
           </form>
 
-          <div className="space-y-2">
+          <ItemGroup className="gap-2">
             {accounts.map((name) => {
               const active = name === activePlayer;
               return (
-                <div
+                <Item
                   key={name}
-                  className={cn(
-                    "flex items-center justify-between gap-3 rounded-lg border p-3 transition",
-                    active
-                      ? "border-primary/50 bg-primary/5 ring-1 ring-primary/20"
-                      : "hover:bg-accent/40",
-                  )}
+                  variant="outline"
+                  size="sm"
+                  className={cn(active && "border-primary/50 bg-primary/5")}
                 >
-                  <button
-                    type="button"
-                    onClick={() => onSelectPlayer(name)}
-                    className="flex flex-1 items-center gap-3 text-left cursor-pointer"
-                  >
+                  <ItemMedia>
                     <Avatar className="size-9 rounded-lg">
                       <AvatarFallback className="rounded-lg bg-primary/15 font-semibold text-primary">
                         {name[0]?.toUpperCase() ?? "P"}
                       </AvatarFallback>
                     </Avatar>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold">{name}</span>
-                        {active && (
-                          <Badge className="h-5 gap-1 px-1.5 text-[10px]">
-                            <Check className="size-3" />
-                            当前使用
-                          </Badge>
-                        )}
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        离线模式角色
-                      </p>
-                    </div>
-                  </button>
-
-                  {accounts.length > 1 && (
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                      onClick={() => onRemoveAccount(name)}
-                      aria-label={`移除账号 ${name}`}
-                    >
-                      <Trash2 className="size-4" />
-                    </Button>
-                  )}
-                </div>
+                  </ItemMedia>
+                  <ItemContent>
+                    <ItemTitle>
+                      <span>{name}</span>
+                      {active && (
+                        <Badge className="h-5 gap-1 px-1.5 text-[10px]">
+                          <Check className="size-3" />
+                          当前使用
+                        </Badge>
+                      )}
+                    </ItemTitle>
+                    <ItemDescription>离线模式角色</ItemDescription>
+                  </ItemContent>
+                  <ItemActions>
+                    {!active && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => onSelectPlayer(name)}
+                      >
+                        切换
+                      </Button>
+                    )}
+                    {accounts.length > 1 && (
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                        onClick={() => onRemoveAccount(name)}
+                        aria-label={`移除账号 ${name}`}
+                      >
+                        <Trash2 className="size-4" />
+                      </Button>
+                    )}
+                  </ItemActions>
+                </Item>
               );
             })}
-          </div>
+          </ItemGroup>
         </CardContent>
       </Card>
 
-      {/* Microsoft OAuth Placeholder */}
       <Card className="lg:col-span-2">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base">

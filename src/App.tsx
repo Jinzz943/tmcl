@@ -388,6 +388,9 @@ export default function App() {
         {activeRoute === "downloads" && (
           <DownloadsPage
             manifest={manifest}
+            minecraftDir={launcherInfo?.minecraftDir}
+            isRefreshing={isRefreshing}
+            onManifestUpdated={setManifest}
             onCreateWithVersion={(versionId) =>
               handleOpenCreateDialog(versionId)
             }

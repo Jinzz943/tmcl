@@ -3,6 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, State};
 
+use crate::client_download::{ClientDownloadConfig, ClientDownloadProgress, InstalledClient};
 use crate::game_settings::{
     self, GameUserSettings, GlobalGameSettingsUpdate, InstanceGameSettingsUpdate,
     InstanceGameSettingsView, UpdateInstanceGameSettingsRequest,
@@ -20,6 +21,7 @@ use crate::models::{
 use crate::state::LauncherState;
 
 const JAVA_PROGRESS_EVENT: &str = "java-runtime-progress";
+const CLIENT_DOWNLOAD_PROGRESS_EVENT: &str = "client-download-progress";
 
 #[tauri::command]
 pub fn get_launcher_info(state: State<'_, LauncherState>) -> LauncherInfo {
@@ -196,7 +198,47 @@ pub async fn update_instance_game_settings(
 pub async fn fetch_minecraft_versions(
     state: State<'_, LauncherState>,
 ) -> Result<MinecraftVersionManifest, String> {
-    launcher::fetch_mojang_versions(&state.http_client).await
+    state.client_downloads.fetch_manifest().await
+}
+
+#[tauri::command]
+pub fn get_client_download_config(state: State<'_, LauncherState>) -> ClientDownloadConfig {
+    state.client_downloads.get_config()
+}
+
+#[tauri::command]
+pub fn update_client_download_config(
+    state: State<'_, LauncherState>,
+    config: ClientDownloadConfig,
+) -> Result<ClientDownloadConfig, String> {
+    state.client_downloads.update_config(config)
+}
+
+#[tauri::command]
+pub fn list_installed_clients(state: State<'_, LauncherState>) -> Vec<InstalledClient> {
+    state.client_downloads.list_installed()
+}
+
+#[tauri::command]
+pub async fn download_minecraft_client(
+    app: AppHandle,
+    state: State<'_, LauncherState>,
+    version_id: String,
+    task_id: Option<String>,
+) -> Result<InstalledClient, String> {
+    let app_handle = app.clone();
+    let progress = std::sync::Arc::new(move |event: ClientDownloadProgress| {
+        let _ = app_handle.emit(CLIENT_DOWNLOAD_PROGRESS_EVENT, &event);
+    });
+    state
+        .client_downloads
+        .download_version(&version_id, task_id, Some(progress))
+        .await
+}
+
+#[tauri::command]
+pub fn cancel_client_download(state: State<'_, LauncherState>, task_id: String) -> bool {
+    state.client_downloads.cancel(&task_id)
 }
 
 #[tauri::command]

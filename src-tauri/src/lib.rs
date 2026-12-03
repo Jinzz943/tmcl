@@ -1,5 +1,6 @@
 pub mod java_runtime;
 
+mod client_download;
 mod commands;
 mod game_settings;
 mod launcher;
@@ -25,6 +26,11 @@ pub fn run() {
             commands::get_instance_game_settings,
             commands::update_instance_game_settings,
             commands::fetch_minecraft_versions,
+            commands::get_client_download_config,
+            commands::update_client_download_config,
+            commands::list_installed_clients,
+            commands::download_minecraft_client,
+            commands::cancel_client_download,
             commands::detect_java_runtimes,
             commands::get_modrinth_project,
             commands::launch_instance,

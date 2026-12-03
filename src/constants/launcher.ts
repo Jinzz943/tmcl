@@ -54,7 +54,7 @@ export const NAV_GROUPS: NavGroupConfig[] = [
       {
         id: "downloads",
         label: "版本下载",
-        description: "浏览 Mojang 正式版与快照版本清单并快速建档",
+        description: "使用官方源或 BMCLAPI 镜像下载客户端、依赖库和游戏资源",
         icon: Download,
       },
     ],

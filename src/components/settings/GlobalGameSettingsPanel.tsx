@@ -3,6 +3,7 @@ import { RotateCcw, Save } from "lucide-react";
 import { toast } from "sonner";
 import { GameSettingsForm } from "@/components/settings/GameSettingsForm";
 import { Badge } from "@/components/ui/badge";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -93,9 +94,14 @@ export function GlobalGameSettingsPanel({
     return (
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">全局游戏设置</CardTitle>
-          <CardDescription>正在读取已保存的游戏内选项...</CardDescription>
+          <Skeleton className="h-5 w-40" />
+          <Skeleton className="h-4 w-72" />
         </CardHeader>
+        <CardContent className="space-y-3">
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-24 w-full" />
+        </CardContent>
       </Card>
     );
   }

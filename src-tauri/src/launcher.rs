@@ -1,68 +1,9 @@
 use std::path::Path;
 
 use lighty_launcher::prelude::*;
-use serde::Deserialize;
 
 use crate::game_settings::{self, GameUserSettings};
-use crate::models::{
-    InstanceProfile, MinecraftVersionEntry, MinecraftVersionManifest, ModLoader,
-    ModrinthProjectSummary,
-};
-
-const MOJANG_VERSION_MANIFEST_V2: &str =
-    "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-
-#[derive(Debug, Deserialize)]
-struct MojangManifestRaw {
-    latest: MojangLatestRaw,
-    versions: Vec<MojangVersionRaw>,
-}
-
-#[derive(Debug, Deserialize)]
-struct MojangLatestRaw {
-    release: String,
-    snapshot: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct MojangVersionRaw {
-    id: String,
-    #[serde(rename = "type")]
-    version_type: String,
-    url: String,
-    #[serde(rename = "releaseTime")]
-    release_time: String,
-}
-
-pub async fn fetch_mojang_versions(
-    client: &reqwest::Client,
-) -> Result<MinecraftVersionManifest, String> {
-    let raw = client
-        .get(MOJANG_VERSION_MANIFEST_V2)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to fetch Mojang version manifest: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("Mojang manifest HTTP error: {e}"))?
-        .json::<MojangManifestRaw>()
-        .await
-        .map_err(|e| format!("Failed to parse Mojang manifest: {e}"))?;
-
-    Ok(MinecraftVersionManifest {
-        latest_release: raw.latest.release,
-        latest_snapshot: raw.latest.snapshot,
-        versions: raw
-            .versions
-            .into_iter()
-            .map(|v| MinecraftVersionEntry {
-                id: v.id,
-                version_type: v.version_type,
-                url: v.url,
-                release_time: v.release_time,
-            })
-            .collect(),
-    })
-}
+use crate::models::{InstanceProfile, ModLoader, ModrinthProjectSummary};
 
 pub async fn fetch_modrinth_project(
     modrinth: &ferinth::Ferinth<()>,

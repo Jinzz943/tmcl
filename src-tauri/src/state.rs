@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
 
+use crate::client_download::ClientDownloadManager;
 use crate::game_settings::{self, GameUserSettings};
 use crate::java_runtime::JavaRuntimeManager;
 use crate::models::{CrateDependencyInfo, InstanceProfile, LauncherInfo};
@@ -14,6 +15,7 @@ pub struct LauncherState {
     pub instances: Mutex<Vec<InstanceProfile>>,
     pub game_settings: Mutex<GameUserSettings>,
     pub java_manager: JavaRuntimeManager,
+    pub client_downloads: ClientDownloadManager,
 }
 
 impl LauncherState {
@@ -35,6 +37,7 @@ impl LauncherState {
             .unwrap_or_default();
 
         let java_manager = JavaRuntimeManager::new(data_dir.clone(), http_client.clone());
+        let client_downloads = ClientDownloadManager::new(data_dir.clone(), minecraft_dir.clone());
 
         Self {
             data_dir,
@@ -44,6 +47,7 @@ impl LauncherState {
             instances: Mutex::new(instances),
             game_settings: Mutex::new(game_settings),
             java_manager,
+            client_downloads,
         }
     }
 

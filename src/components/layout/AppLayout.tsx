@@ -8,6 +8,7 @@ import type {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { AppHeader } from "@/components/layout/AppHeader";
 import { AppSidebar } from "@/components/layout/AppSidebar";
 
@@ -57,19 +58,25 @@ export function AppLayout({
     : null;
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-background text-foreground">
+    <SidebarProvider
+      open={!sidebarCollapsed}
+      onOpenChange={(open) => {
+        if (open === sidebarCollapsed) {
+          onToggleSidebar();
+        }
+      }}
+      className="h-svh overflow-hidden"
+    >
       <AppSidebar
         activeRoute={activeRoute}
         onSelectRoute={onSelectRoute}
-        collapsed={sidebarCollapsed}
-        onToggleCollapse={onToggleSidebar}
         playerName={playerName}
         instanceCount={instancesCount}
         version={version}
         isDesktopRuntime={isDesktopRuntime}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
         <AppHeader
           activeRoute={activeRoute}
           manifest={manifest}
@@ -82,12 +89,11 @@ export function AppLayout({
         />
 
         <ScrollArea className="min-h-0 flex-1">
-          <main className="mx-auto w-full max-w-6xl p-6">{children}</main>
+          <div className="mx-auto w-full max-w-6xl p-4 md:p-6">{children}</div>
         </ScrollArea>
 
-        {/* Persistent mini quick-launch bar on secondary pages */}
         {activeRoute !== "home" && (
-          <footer className="flex h-13 shrink-0 items-center justify-between gap-4 border-t bg-card/80 px-6 backdrop-blur-sm">
+          <footer className="flex h-14 shrink-0 items-center justify-between gap-4 border-t bg-card/80 px-4 backdrop-blur-sm md:px-6">
             <div className="flex min-w-0 items-center gap-2.5 text-xs">
               <span className="text-muted-foreground">当前就绪实例：</span>
               {selectedInstance ? (
@@ -119,7 +125,7 @@ export function AppLayout({
             </Button>
           </footer>
         )}
-      </div>
-    </div>
+      </SidebarInset>
+    </SidebarProvider>
   );
 }

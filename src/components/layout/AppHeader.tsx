@@ -3,7 +3,17 @@ import { ALL_NAV_ITEMS, type NavRouteId } from "@/constants/launcher";
 import { cn } from "@/lib/utils";
 import type { MinecraftVersionManifest } from "@/types/launcher";
 import { Badge } from "@/components/ui/badge";
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
+import { Separator } from "@/components/ui/separator";
+import { SidebarTrigger } from "@/components/ui/sidebar";
 import {
   Tooltip,
   TooltipContent,
@@ -35,34 +45,53 @@ export function AppHeader({
     ALL_NAV_ITEMS.find((item) => item.id === activeRoute) ?? ALL_NAV_ITEMS[0];
 
   return (
-    <header className="flex h-16 shrink-0 items-center justify-between gap-4 border-b bg-background/80 px-6 backdrop-blur-sm">
-      <div className="min-w-0">
-        <div className="flex items-center gap-2.5">
-          <h1 className="truncate text-lg font-semibold tracking-tight">
-            {currentNav.label}
-          </h1>
-          {manifest?.latestRelease && (
-            <button
-              type="button"
-              onClick={() => onSelectRoute("downloads")}
-              className="hidden cursor-pointer sm:inline-flex"
-            >
-              <Badge
-                variant="outline"
-                className="gap-1 border-primary/30 bg-primary/10 text-primary hover:bg-primary/15"
-              >
-                <Sparkles className="size-3" />
-                最新 {manifest.latestRelease}
-              </Badge>
-            </button>
-          )}
-        </div>
+    <header className="flex h-16 shrink-0 items-center gap-2 border-b bg-background/80 px-4 backdrop-blur-sm">
+      <SidebarTrigger className="-ml-1" />
+      <Separator
+        orientation="vertical"
+        className="mr-1 data-[orientation=vertical]:h-4"
+      />
+
+      <div className="min-w-0 flex-1">
+        <Breadcrumb>
+          <BreadcrumbList>
+            <BreadcrumbItem className="hidden sm:inline-flex">
+              <BreadcrumbLink asChild>
+                <button type="button" onClick={() => onSelectRoute("home")}>
+                  TMCL
+                </button>
+              </BreadcrumbLink>
+            </BreadcrumbItem>
+            <BreadcrumbSeparator className="hidden sm:inline-flex" />
+            <BreadcrumbItem>
+              <BreadcrumbPage className="font-medium">
+                {currentNav.label}
+              </BreadcrumbPage>
+            </BreadcrumbItem>
+          </BreadcrumbList>
+        </Breadcrumb>
         <p className="truncate text-xs text-muted-foreground">
           {currentNav.description}
         </p>
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
+        {manifest?.latestRelease && (
+          <button
+            type="button"
+            onClick={() => onSelectRoute("downloads")}
+            className="hidden cursor-pointer md:inline-flex"
+          >
+            <Badge
+              variant="outline"
+              className="gap-1 border-primary/30 bg-primary/10 text-primary hover:bg-primary/15"
+            >
+              <Sparkles className="size-3" />
+              最新 {manifest.latestRelease}
+            </Badge>
+          </button>
+        )}
+
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -104,7 +133,7 @@ export function AppHeader({
 
         <Button size="sm" onClick={onOpenCreateInstance}>
           <Plus className="size-4" />
-          <span>新建实例</span>
+          <span className="hidden sm:inline">新建实例</span>
         </Button>
       </div>
     </header>

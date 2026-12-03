@@ -25,6 +25,11 @@ import type {
   UpdateInstanceGameSettingsRequest,
 } from "../types/gameSettings";
 import type {
+  ClientDownloadConfig,
+  ClientDownloadProgress,
+  InstalledClient,
+} from "../types/clientDownload";
+import type {
   CreateInstanceRequest,
   InstanceProfile,
   JavaRuntimeInfo,
@@ -695,5 +700,198 @@ export async function listenJavaInstallProgress(
   }
   return listen<DownloadProgressEvent>("java-runtime-progress", (ev) => {
     handler(ev.payload);
+  });
+}
+
+const PREVIEW_DOWNLOAD_CONFIG_KEY = "tmcl_preview_download_config";
+const PREVIEW_INSTALLED_CLIENTS_KEY = "tmcl_preview_installed_clients";
+
+const previewDownloadListeners = new Set<
+  (event: ClientDownloadProgress) => void
+>();
+let previewCancelTaskId: string | null = null;
+
+const DEFAULT_PREVIEW_DOWNLOAD_CONFIG: ClientDownloadConfig = {
+  provider: "official",
+  fallbackToOfficial: true,
+};
+
+function loadPreviewDownloadConfig(): ClientDownloadConfig {
+  try {
+    const raw = localStorage.getItem(PREVIEW_DOWNLOAD_CONFIG_KEY);
+    if (!raw) return { ...DEFAULT_PREVIEW_DOWNLOAD_CONFIG };
+    const parsed = JSON.parse(raw) as Partial<ClientDownloadConfig>;
+    return {
+      provider: parsed.provider === "bmclapi" ? "bmclapi" : "official",
+      fallbackToOfficial: parsed.fallbackToOfficial !== false,
+    };
+  } catch {
+    return { ...DEFAULT_PREVIEW_DOWNLOAD_CONFIG };
+  }
+}
+
+function loadPreviewInstalledClients(): InstalledClient[] {
+  try {
+    const raw = localStorage.getItem(PREVIEW_INSTALLED_CLIENTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as InstalledClient[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePreviewInstalledClients(clients: InstalledClient[]): void {
+  try {
+    localStorage.setItem(
+      PREVIEW_INSTALLED_CLIENTS_KEY,
+      JSON.stringify(clients),
+    );
+  } catch {
+    // ignore preview storage errors
+  }
+}
+
+function emitPreviewDownload(event: ClientDownloadProgress): void {
+  for (const listener of previewDownloadListeners) {
+    listener(event);
+  }
+}
+
+async function simulatePreviewDownload(
+  versionId: string,
+  taskId: string,
+): Promise<InstalledClient> {
+  previewCancelTaskId = null;
+  const steps = [12, 38, 74, 100];
+  for (const percent of steps) {
+    if (previewCancelTaskId === taskId) {
+      emitPreviewDownload({
+        taskId,
+        versionId,
+        stage: "cancelled",
+        currentFile: "",
+        completedFiles: 1,
+        totalFiles: 4,
+        downloadedBytes: percent * 40,
+        totalBytes: 4000,
+        percent,
+        message: `已取消下载 ${versionId}`,
+      });
+      throw new Error(`已取消下载 ${versionId}`);
+    }
+    emitPreviewDownload({
+      taskId,
+      versionId,
+      stage: percent === 100 ? "finalizing" : "downloading",
+      currentFile: percent === 100 ? "" : `${versionId}.jar`,
+      completedFiles: percent === 100 ? 4 : 1,
+      totalFiles: 4,
+      downloadedBytes: percent * 40,
+      totalBytes: 4000,
+      percent,
+      message:
+        percent === 100 ? "正在整理资源文件..." : `正在下载客户端 ${versionId}`,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 160));
+  }
+
+  const installed: InstalledClient = {
+    id: versionId,
+    clientSha1: "preview",
+    clientBytes: 4000,
+    assetIndexId: "preview",
+    fileCount: 4,
+    totalBytes: 4000,
+    source: loadPreviewDownloadConfig().provider,
+    installedAt: Math.floor(Date.now() / 1000),
+  };
+  const next = [
+    installed,
+    ...loadPreviewInstalledClients().filter((item) => item.id !== versionId),
+  ];
+  savePreviewInstalledClients(next);
+  emitPreviewDownload({
+    taskId,
+    versionId,
+    stage: "completed",
+    currentFile: "",
+    completedFiles: 4,
+    totalFiles: 4,
+    downloadedBytes: 4000,
+    totalBytes: 4000,
+    percent: 100,
+    message: `已安装 Minecraft ${versionId}`,
+  });
+  return installed;
+}
+
+export async function getClientDownloadConfig(): Promise<ClientDownloadConfig> {
+  if (!isTauriRuntime()) {
+    return loadPreviewDownloadConfig();
+  }
+  return invoke<ClientDownloadConfig>("get_client_download_config");
+}
+
+export async function updateClientDownloadConfig(
+  config: ClientDownloadConfig,
+): Promise<ClientDownloadConfig> {
+  if (!isTauriRuntime()) {
+    const next = {
+      provider: config.provider === "bmclapi" ? "bmclapi" : "official",
+      fallbackToOfficial: config.fallbackToOfficial,
+    } as const satisfies ClientDownloadConfig;
+    try {
+      localStorage.setItem(PREVIEW_DOWNLOAD_CONFIG_KEY, JSON.stringify(next));
+    } catch {
+      // ignore preview storage errors
+    }
+    return next;
+  }
+  return invoke<ClientDownloadConfig>("update_client_download_config", {
+    config,
+  });
+}
+
+export async function listInstalledClients(): Promise<InstalledClient[]> {
+  if (!isTauriRuntime()) {
+    return loadPreviewInstalledClients();
+  }
+  return invoke<InstalledClient[]>("list_installed_clients");
+}
+
+export async function downloadMinecraftClient(
+  versionId: string,
+  taskId?: string,
+): Promise<InstalledClient> {
+  const resolvedTaskId = taskId ?? `client-${versionId}-${Date.now()}`;
+  if (!isTauriRuntime()) {
+    return simulatePreviewDownload(versionId, resolvedTaskId);
+  }
+  return invoke<InstalledClient>("download_minecraft_client", {
+    versionId,
+    taskId: resolvedTaskId,
+  });
+}
+
+export async function cancelClientDownload(taskId: string): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    previewCancelTaskId = taskId;
+    return true;
+  }
+  return invoke<boolean>("cancel_client_download", { taskId });
+}
+
+export async function listenClientDownloadProgress(
+  handler: (event: ClientDownloadProgress) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    previewDownloadListeners.add(handler);
+    return () => {
+      previewDownloadListeners.delete(handler);
+    };
+  }
+  return listen<ClientDownloadProgress>("client-download-progress", (event) => {
+    handler(event.payload);
   });
 }
